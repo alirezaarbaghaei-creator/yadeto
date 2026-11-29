@@ -23,6 +23,7 @@ export const ALARM_SOUNDS: { id: AlarmSoundId; label: string; desc: string }[] =
 
 const ALARM_SOUND_KEY = 'YADETO_alarm_sound';
 const ALARM_VIBRATE_KEY = 'YADETO_alarm_vibrate';
+const SYNCED_NATIVE_ALARM_IDS_KEY = 'YADETO_synced_native_alarm_ids';
 
 export function getSavedAlarmSound(): AlarmSoundId {
   const raw = getItem(ALARM_SOUND_KEY);
@@ -418,6 +419,9 @@ export interface WatchableReminderItem {
  */
 export function startReminderWatcher(getItems: () => WatchableReminderItem[]): () => void {
   if (typeof window === 'undefined') return () => {};
+  // Android uses AlarmManager + YadetoAlarmReceiver. JS timers are not reliable
+  // in the background and can duplicate the native alarm while the app is open.
+  if (isNativeApp()) return () => {};
 
   const check = () => {
     const now = Date.now();
@@ -478,7 +482,22 @@ export async function scheduleTaskReminder(
 
 export const scheduleEventReminder = scheduleTaskReminder;
 
-const syncedNativeAlarmIds = new Set<number>();
+function loadSyncedNativeAlarmIds(): number[] {
+  try {
+    const raw = getItem(SYNCED_NATIVE_ALARM_IDS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is number => Number.isSafeInteger(id) && id > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+// Persist the previous sync across process death so deleted calendar items
+// can have their old Android alarms cancelled on the next app launch.
+const syncedNativeAlarmIds = new Set<number>(loadSyncedNativeAlarmIds());
 
 /**
  * Syncs all upcoming task & event alarms directly to Android's native AlarmManager
@@ -507,7 +526,6 @@ export async function syncNativeAlarms(
       if (triggerMs <= now) continue;
 
       const alarmId = numericId(`${item.kind}:${item.id}`);
-      nextIds.add(alarmId);
 
       const title = item.kind === 'event' ? `رویداد: ${item.title}` : `کار: ${item.title}`;
       const body =
@@ -515,6 +533,7 @@ export async function syncNativeAlarms(
           ? `${minsBefore} دقیقه تا «${item.title}» باقی مانده (ساعت ${item.time})`
           : `زمان «${item.title}» فرا رسید (ساعت ${item.time})`;
 
+      let scheduled = false;
       if (statusPlugin?.scheduleAlarm) {
         try {
           await statusPlugin.scheduleAlarm({
@@ -527,17 +546,23 @@ export async function syncNativeAlarms(
             itemId: item.id,
             kind: item.kind,
           });
+          scheduled = true;
         } catch {
-          // ignore
+          console.warn('[SmartCalendar] AlarmManager scheduling failed for', item.id);
         }
       }
 
-      // Also schedule via Capacitor LocalNotifications as a reliable secondary trigger
-      try {
-        await nativeSchedule(alarmId + 100_000, title, body, new Date(triggerMs));
-      } catch {
-        // ignore
+      // LocalNotifications is a fallback only. Scheduling both native paths
+      // for one item can make the user hear/see the same alarm twice.
+      if (!scheduled) {
+        try {
+          await nativeSchedule(alarmId + 100_000, title, body, new Date(triggerMs));
+          scheduled = true;
+        } catch {
+          console.warn('[SmartCalendar] LocalNotifications fallback failed for', item.id);
+        }
       }
+      if (scheduled) nextIds.add(alarmId);
     }
   }
 
@@ -556,4 +581,9 @@ export async function syncNativeAlarms(
   }
   syncedNativeAlarmIds.clear();
   for (const id of nextIds) syncedNativeAlarmIds.add(id);
+  try {
+    setItem(SYNCED_NATIVE_ALARM_IDS_KEY, JSON.stringify([...nextIds]));
+  } catch (e) {
+    console.warn('[SmartCalendar] failed to persist synced alarm ids', e);
+  }
 }
