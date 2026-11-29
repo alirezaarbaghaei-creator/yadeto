@@ -236,11 +236,12 @@ async function ensureReminderChannel(): Promise<void> {
   try {
     const { LocalNotifications } = await import('@capacitor/local-notifications');
     await LocalNotifications.createChannel({
-      id: 'yadeto_reminders',
+      id: 'yadeto_reminders_v2',
       name: 'یادآوری کارها و رویدادها',
       description: 'اعلان و زنگ یادآوری برنامه‌های یادتو',
       importance: 5,
       visibility: 1,
+      sound: 'yadeto_alarm.wav',
       vibration: true,
     });
     channelCreated = true;
@@ -263,7 +264,8 @@ async function nativeSchedule(
         id,
         title,
         body,
-        channelId: 'yadeto_reminders',
+        channelId: 'yadeto_reminders_v2',
+        sound: 'yadeto_alarm.wav',
         schedule: { at: trigger, allowWhileIdle: true },
         smallIcon: 'ic_launcher',
       },

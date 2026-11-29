@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { BellRing, BatteryCharging, AlarmClock, CheckCircle2, ShieldAlert, X } from 'lucide-react';
+import { BellRing, AlarmClock, CheckCircle2, X } from 'lucide-react';
 import { isNativeApp } from '@/lib/capacitor';
 import { getItem, setItem } from '@/lib/safeStorage';
 import { requestNotificationPermissions } from '@/services/calendar/notifications';
@@ -36,16 +36,21 @@ export function AlarmPermissionModal() {
       void refreshPerms();
     }, 1200);
 
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
+    const onReturn = () => {
+      window.setTimeout(() => {
         void refreshPerms();
-      }
+      }, 350);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') onReturn();
     };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onReturn);
 
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onReturn);
     };
   }, [refreshPerms]);
 
@@ -65,7 +70,7 @@ export function AlarmPermissionModal() {
     await getYadetoStatusPlugin()?.requestAlarmPermission?.({ type });
   };
 
-  if (!open || !perms || perms.allGranted) return null;
+  if (!open || !perms || (perms.notifications && perms.exactAlarm)) return null;
 
   const items = [
     {
@@ -76,25 +81,11 @@ export function AlarmPermissionModal() {
       icon: BellRing,
     },
     {
-      key: 'battery' as const,
-      granted: perms.batteryIgnored,
-      title: 'اجرای بدون محدودیت باتری',
-      desc: 'برای زنگ خوردن آلارم حتی وقتی برنامه بسته است',
-      icon: BatteryCharging,
-    },
-    {
       key: 'exactAlarm' as const,
       granted: perms.exactAlarm,
       title: 'زمان‌بندی دقیق آلارم',
       desc: 'برای به صدا درآمدن زنگ سر ثانیه مشخص',
       icon: AlarmClock,
-    },
-    {
-      key: 'fullScreenIntent' as const,
-      granted: perms.fullScreenIntent,
-      title: 'نمایش تمام‌صفحه روی صفحه قفل',
-      desc: 'برای باز شدن صفحه یادآوری روی قفل گوشی',
-      icon: ShieldAlert,
     },
   ];
 

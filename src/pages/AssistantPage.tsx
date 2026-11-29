@@ -1410,42 +1410,26 @@ export function AssistantPage() {
   return (
     <div className="flex h-[calc(100vh-12.5rem)] flex-col lg:h-[calc(100vh-5rem)]">
       {/* Assistant header with identity */}
-      <div className="card-premium mb-2.5 flex items-center justify-between rounded-2xl px-4 py-3">
-        <div className="flex items-center gap-3">
-          <div className="relative">
+      <div className="card-premium mb-2.5 flex items-center justify-between gap-3 rounded-2xl px-4 py-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="relative shrink-0">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-primary-700 to-primary-950 text-white shadow-lg shadow-primary-900/20">
               <Sparkles className="h-5 w-5" />
             </div>
             <div className="absolute -bottom-0.5 -left-0.5 h-3.5 w-3.5 rounded-full bg-accent-400 border-2 border-white" />
           </div>
-          <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900">مدیر برنامه هوشمند یادتو</h2>
-            <p className="text-[11px] text-accent-600 font-medium flex items-center gap-1">
-              <Brain className="h-3 w-3" />
-              متصل به تقویم، کارها و موتور زمان‌بندی
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+              مدیر برنامه هوشمند یادتو
+            </h2>
+            <p className="mt-0.5 text-[11px] text-accent-600 font-medium flex items-center gap-1 truncate">
+              <Brain className="h-3 w-3 shrink-0" />
+              <span className="truncate">متصل به تقویم، کارها و یادداشت‌ها</span>
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (!isListening) setVoiceReplyEnabled(true);
-              void toggleListening();
-            }}
-            disabled={thinking}
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-all shadow-sm active:scale-95 ${
-              isListening
-                ? 'bg-red-500 text-white shadow-red-500/30 animate-pulse'
-                : 'bg-gradient-to-r from-primary-600 to-accent-500 text-white shadow-primary-600/25 hover:opacity-95'
-            } disabled:opacity-40`}
-            title={isListening ? 'توقف مکالمه صوتی' : 'شروع مکالمه صوتی با دستیار'}
-          >
-            {isListening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-            <span>{isListening ? 'در حال گوش دادن...' : 'مکالمه صوتی'}</span>
-          </button>
-
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={() => {
               const next = !voiceReplyEnabled;

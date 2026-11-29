@@ -8,7 +8,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
-import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
@@ -17,7 +16,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
 public class YadetoAlarmReceiver extends BroadcastReceiver {
-    private static final String ALARM_CHANNEL_ID = "yadeto_alarm_insistent_v4";
+    private static final String ALARM_CHANNEL_ID = "yadeto_alarm_insistent_v5";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -73,9 +72,7 @@ public class YadetoAlarmReceiver extends BroadcastReceiver {
 
         int notifId = alarmId + 2000;
 
-        Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-        if (alarmUri == null) alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
-        if (alarmUri == null) alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        Uri alarmUri = Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.yadeto_alarm);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
