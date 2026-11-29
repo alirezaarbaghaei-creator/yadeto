@@ -24,6 +24,43 @@ export const ALARM_SOUNDS: { id: AlarmSoundId; label: string; desc: string }[] =
 const ALARM_SOUND_KEY = 'YADETO_alarm_sound';
 const ALARM_VIBRATE_KEY = 'YADETO_alarm_vibrate';
 const SYNCED_NATIVE_ALARM_IDS_KEY = 'YADETO_synced_native_alarm_ids';
+const ALARM_DIAGNOSTICS_KEY = 'YADETO_alarm_diagnostics';
+
+export interface JsAlarmDiagnostics {
+  lastSyncAt: string | null;
+  syncedCount: number;
+  lastMethod: string;
+  lastError: string | null;
+  nativeHealthy: boolean;
+}
+
+let nativeSyncHealthy = true;
+
+export function getJsAlarmDiagnostics(): JsAlarmDiagnostics {
+  try {
+    const raw = getItem(ALARM_DIAGNOSTICS_KEY);
+    if (raw) {
+      return JSON.parse(raw) as JsAlarmDiagnostics;
+    }
+  } catch {
+    /* ignore */
+  }
+  return {
+    lastSyncAt: null,
+    syncedCount: 0,
+    lastMethod: 'none',
+    lastError: null,
+    nativeHealthy: nativeSyncHealthy,
+  };
+}
+
+function saveJsAlarmDiagnostics(diag: JsAlarmDiagnostics): void {
+  try {
+    setItem(ALARM_DIAGNOSTICS_KEY, JSON.stringify(diag));
+  } catch {
+    /* ignore */
+  }
+}
 
 export function getSavedAlarmSound(): AlarmSoundId {
   const raw = getItem(ALARM_SOUND_KEY);
@@ -419,11 +456,11 @@ export interface WatchableReminderItem {
  */
 export function startReminderWatcher(getItems: () => WatchableReminderItem[]): () => void {
   if (typeof window === 'undefined') return () => {};
-  // Android uses AlarmManager + YadetoAlarmReceiver. JS timers are not reliable
-  // in the background and can duplicate the native alarm while the app is open.
-  if (isNativeApp()) return () => {};
 
   const check = () => {
+    // On Android, native AlarmManager + YadetoAlarmReceiver is the primary engine.
+    // JS watcher only acts as a controlled open-app fallback if native scheduling failed.
+    if (isNativeApp() && nativeSyncHealthy) return;
     const now = Date.now();
     for (const item of getItems()) {
       if (!item.date || !item.time) continue;
@@ -512,6 +549,9 @@ export async function syncNativeAlarms(
 
   const now = Date.now();
   const nextIds = new Set<number>();
+  let lastMethod = 'none';
+  let lastError: string | null = null;
+  let allHealthy = true;
 
   if (enabled) {
     for (const item of items) {
@@ -536,7 +576,7 @@ export async function syncNativeAlarms(
       let scheduled = false;
       if (statusPlugin?.scheduleAlarm) {
         try {
-          await statusPlugin.scheduleAlarm({
+          const res = await statusPlugin.scheduleAlarm({
             alarmId,
             title,
             body,
@@ -546,10 +586,18 @@ export async function syncNativeAlarms(
             itemId: item.id,
             kind: item.kind,
           });
-          scheduled = true;
-        } catch {
-          console.warn('[SmartCalendar] AlarmManager scheduling failed for', item.id);
+          if (res?.scheduled) {
+            scheduled = true;
+            lastMethod = res.method || 'AlarmManager';
+          }
+        } catch (err) {
+          allHealthy = false;
+          lastError = err instanceof Error ? err.message : String(err);
+          console.warn('[SmartCalendar] AlarmManager scheduling failed for', item.id, err);
         }
+      } else {
+        allHealthy = false;
+        lastError = 'YadetoStatus plugin unavailable';
       }
 
       // LocalNotifications is a fallback only. Scheduling both native paths
@@ -558,13 +606,25 @@ export async function syncNativeAlarms(
         try {
           await nativeSchedule(alarmId + 100_000, title, body, new Date(triggerMs));
           scheduled = true;
-        } catch {
-          console.warn('[SmartCalendar] LocalNotifications fallback failed for', item.id);
+          lastMethod = 'LocalNotifications';
+        } catch (err) {
+          allHealthy = false;
+          lastError = err instanceof Error ? err.message : String(err);
+          console.warn('[SmartCalendar] LocalNotifications fallback failed for', item.id, err);
         }
       }
       if (scheduled) nextIds.add(alarmId);
     }
   }
+
+  nativeSyncHealthy = allHealthy;
+  saveJsAlarmDiagnostics({
+    lastSyncAt: new Date().toISOString(),
+    syncedCount: nextIds.size,
+    lastMethod,
+    lastError,
+    nativeHealthy: allHealthy,
+  });
 
   // Cancel any previously synced alarms that were removed, completed, or disabled
   for (const oldId of syncedNativeAlarmIds) {

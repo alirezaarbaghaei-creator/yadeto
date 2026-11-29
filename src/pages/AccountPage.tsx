@@ -26,14 +26,20 @@ import {
   setAlarmVibrationEnabled,
   previewAlarmSound,
   requestNotificationPermissions,
+  getJsAlarmDiagnostics,
   type AlarmSoundId,
+  type JsAlarmDiagnostics,
 } from '@/services/calendar/notifications';
 import {
   isStickyStatusEnabled,
   setStickyStatusEnabled,
   syncAndroidStatusAndWidgets,
 } from '@/services/calendar/androidStatus';
-import { getYadetoStatusPlugin } from '@/services/yadetoStatusPlugin';
+import {
+  getYadetoStatusPlugin,
+  type NativeAlarmDiagnostics,
+  type YadetoAlarmPermissions,
+} from '@/services/yadetoStatusPlugin';
 import { useCalendarStore } from '@/store/calendarStore';
 import { useAppStore } from '@/store/appStore';
 import { useAuthStore } from '@/store/authStore';
@@ -69,6 +75,31 @@ export function AccountPage() {
   const [stickyStatus, setStickyStatus] = useState<boolean>(() => isStickyStatusEnabled());
   const [testAlarmMsg, setTestAlarmMsg] = useState('');
   const [notifStatus, setNotifStatus] = useState<string>('');
+  const [showAlarmDiag, setShowAlarmDiag] = useState(false);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagPerms, setDiagPerms] = useState<YadetoAlarmPermissions | null>(null);
+  const [diagJs, setDiagJs] = useState<JsAlarmDiagnostics | null>(null);
+  const [diagNative, setDiagNative] = useState<NativeAlarmDiagnostics | null>(null);
+
+  const refreshAlarmDiagnostics = async () => {
+    setDiagLoading(true);
+    try {
+      setDiagJs(getJsAlarmDiagnostics());
+      const plugin = getYadetoStatusPlugin();
+      if (plugin?.checkAlarmPermissions) {
+        const perms = await plugin.checkAlarmPermissions();
+        setDiagPerms(perms);
+      }
+      if (plugin?.getAlarmDiagnostics) {
+        const nativeDiag = await plugin.getAlarmDiagnostics();
+        setDiagNative(nativeDiag);
+      }
+    } catch {
+      // ignore diagnostics read errors on web
+    } finally {
+      setDiagLoading(false);
+    }
+  };
 
   const aiLimit = getAiAssistantLimit();
   const templateLimit = getTemplateLimit();
@@ -403,7 +434,7 @@ export function AccountPage() {
                 if (perms && !perms.notifications) {
                   await requestNotificationPermissions();
                 }
-                await plugin.scheduleAlarm({
+                const res = await plugin.scheduleAlarm({
                   alarmId: 99999,
                   title: 'تست آلارم یادتو',
                   body: 'آلارم پس‌زمینه با موفقیت کار می‌کند!',
@@ -413,28 +444,24 @@ export function AccountPage() {
                   itemId: '',
                   kind: 'event',
                 });
-                try {
-                  const { LocalNotifications } = await import('@capacitor/local-notifications');
-                  await LocalNotifications.schedule({
-                    notifications: [
-                      {
-                        id: 99998,
-                        title: 'تست آلارم یادتو',
-                        body: 'یادآوری آزمایشی پس‌زمینه',
-                        schedule: { at: new Date(triggerMs), allowWhileIdle: true },
-                      },
-                    ],
-                  });
-                } catch {
-                  // ignore secondary fallback
+                const methodLabel = res?.method ?? 'unknown';
+                const exactOk = res?.canExact ?? perms?.exactAlarm ?? false;
+                const notifOk = res?.notificationsEnabled ?? perms?.notifications ?? false;
+                const targetTime = new Date(res?.triggerAtMs ?? triggerMs).toLocaleTimeString('fa-IR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                });
+                setTestAlarmMsg(
+                  `آلارم ۵ ثانیه‌ای ثبت شد (${targetTime}) | روش: ${methodLabel} | دقیق: ${exactOk ? '✓' : '✗'} | اعلان: ${notifOk ? '✓' : '✗'}`,
+                );
+                if (showAlarmDiag) {
+                  void refreshAlarmDiagnostics();
                 }
-                const exactInfo = perms ? (perms.exactAlarm ? 'دقیق ✓' : 'نیاز به مجوز آلارم دقیق!') : '';
-                const notifInfo = perms ? (perms.notifications ? 'اعلان ✓' : 'مجوز اعلان غیرفعال!') : '';
-                setTestAlarmMsg(`آلارم برای ۵ ثانیه دیگر تنظیم شد (${exactInfo} | ${notifInfo}) — برنامه را ببندید!`);
               } catch (e) {
                 setTestAlarmMsg('خطا در تنظیم آلارم: ' + (e instanceof Error ? e.message : String(e)));
               }
-              setTimeout(() => setTestAlarmMsg(''), 8000);
+              setTimeout(() => setTestAlarmMsg(''), 10000);
             } else {
               setTestAlarmMsg('این قابلیت فقط روی اپلیکیشن اندروید فعال است.');
               setTimeout(() => setTestAlarmMsg(''), 4000);
@@ -447,6 +474,108 @@ export function AccountPage() {
         {testAlarmMsg && (
           <p className="text-[11px] font-medium text-emerald-600 text-center">{testAlarmMsg}</p>
         )}
+
+        <div className="pt-1 border-t border-slate-100">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showAlarmDiag;
+              setShowAlarmDiag(next);
+              if (next) void refreshAlarmDiagnostics();
+            }}
+            className="w-full flex items-center justify-between py-1.5 text-[11px] font-bold text-slate-600 hover:text-slate-900"
+          >
+            <span>وضعیت و عیب‌یابی آلارم</span>
+            <span>{showAlarmDiag ? '▲' : '▼'}</span>
+          </button>
+
+          {showAlarmDiag && (
+            <div className="mt-2 rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-2 text-[11px] text-slate-700">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-800">گزارش سیستم هشدار</span>
+                <button
+                  type="button"
+                  onClick={() => void refreshAlarmDiagnostics()}
+                  disabled={diagLoading}
+                  className="rounded-lg bg-white border border-slate-200 px-2 py-1 text-[10px] font-bold text-primary-700 hover:bg-primary-50 disabled:opacity-50"
+                >
+                  {diagLoading ? 'در حال بررسی...' : 'بروزرسانی وضعیت'}
+                </button>
+              </div>
+
+              {diagPerms && (
+                <div className="grid grid-cols-3 gap-1.5 text-center">
+                  <div className="rounded-lg bg-white p-1.5 border border-slate-100">
+                    <div className="text-[10px] text-slate-400">اعلان‌ها</div>
+                    <div className={`font-bold ${diagPerms.notifications ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {diagPerms.notifications ? 'فعال ✓' : 'غیرفعال ✗'}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white p-1.5 border border-slate-100">
+                    <div className="text-[10px] text-slate-400">آلارم دقیق</div>
+                    <div className={`font-bold ${diagPerms.exactAlarm ? 'text-emerald-600' : 'text-amber-600'}`}>
+                      {diagPerms.exactAlarm ? 'مجاز ✓' : 'محدود !'}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white p-1.5 border border-slate-100">
+                    <div className="text-[10px] text-slate-400">باتری</div>
+                    <div className={`font-bold ${diagPerms.batteryIgnored ? 'text-emerald-600' : 'text-amber-600'}`}>
+                      {diagPerms.batteryIgnored ? 'آزاد ✓' : 'محدود !'}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1 text-[11px]">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">آلارم‌های ذخیره‌شده در Native:</span>
+                  <span className="font-bold">{diagNative ? diagNative.persistedCount : '—'}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">آخرین همگام‌سازی JS:</span>
+                  <span className="font-bold">
+                    {diagJs?.lastSyncAt
+                      ? new Date(diagJs.lastSyncAt).toLocaleTimeString('fa-IR')
+                      : 'هنوز انجام نشده'}
+                    {diagJs ? ` (${diagJs.syncedCount} مورد)` : ''}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">روش ثبت Native:</span>
+                  <span className="font-mono text-[10px] font-bold">
+                    {diagNative?.lastScheduleMethod || diagJs?.lastMethod || '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">وضعیت مسیر بومی:</span>
+                  <span className={`font-bold ${diagJs?.nativeHealthy ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    {diagJs?.nativeHealthy ? 'سالم (Native Primary)' : 'حالت جایگزین JS'}
+                  </span>
+                </div>
+                {diagJs?.lastError && (
+                  <div className="rounded-lg bg-rose-50 border border-rose-200 p-2 text-rose-700 text-[10px]">
+                    خطا: {diagJs.lastError}
+                  </div>
+                )}
+                {diagNative?.lastFiredTitle && (
+                  <div className="rounded-lg bg-emerald-50/70 border border-emerald-200 p-2 text-emerald-800 text-[10px] space-y-0.5">
+                    <div className="font-bold">آخرین آلارم اجراشده: {diagNative.lastFiredTitle}</div>
+                    <div>
+                      زمان برنامه‌ریزی:{' '}
+                      {diagNative.lastFiredExpectedMs > 0
+                        ? new Date(diagNative.lastFiredExpectedMs).toLocaleTimeString('fa-IR')
+                        : '—'}
+                      {' | '}اجرا:{' '}
+                      {diagNative.lastFiredActualMs > 0
+                        ? new Date(diagNative.lastFiredActualMs).toLocaleTimeString('fa-IR')
+                        : '—'}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* App version */}

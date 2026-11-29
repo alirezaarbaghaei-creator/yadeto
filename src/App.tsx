@@ -62,7 +62,7 @@ function AppShell() {
           title: t.title,
           date: t.dueDate,
           time: t.dueTime,
-          reminder: t.reminder ?? defaultMin,
+          reminder: t.reminder ?? -1,
           kind: 'task' as const,
         })),
       ...events.map((e) => ({

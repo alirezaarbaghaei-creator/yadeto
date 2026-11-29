@@ -62,7 +62,7 @@ public class YadetoStatusPlugin extends Plugin {
         String itemId = call.getString("itemId", "");
         String kind = call.getString("kind", "event");
 
-        YadetoStatusHelper.scheduleExactAlarm(
+        String method = YadetoStatusHelper.scheduleExactAlarm(
             getContext(),
             alarmId,
             title,
@@ -73,7 +73,50 @@ public class YadetoStatusPlugin extends Plugin {
             itemId,
             kind
         );
-        call.resolve();
+
+        boolean canExact = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AlarmManager am = (AlarmManager) getContext().getSystemService(Context.ALARM_SERVICE);
+            canExact = am != null && am.canScheduleExactAlarms();
+        }
+        boolean notificationsEnabled = NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+
+        JSObject ret = new JSObject();
+        ret.put("scheduled", !"past".equals(method) && !method.startsWith("error:"));
+        ret.put("method", method);
+        ret.put("canExact", canExact);
+        ret.put("notificationsEnabled", notificationsEnabled);
+        ret.put("triggerAtMs", triggerAtMs);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getAlarmDiagnostics(PluginCall call) {
+        Context ctx = getContext();
+        SharedPreferences statusPrefs = ctx.getSharedPreferences(YadetoStatusHelper.PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences alarmPrefs = ctx.getSharedPreferences(YadetoStatusHelper.ALARMS_PREFS, Context.MODE_PRIVATE);
+
+        JSArray alarms = new JSArray();
+        for (java.util.Map.Entry<String, ?> entry : alarmPrefs.getAll().entrySet()) {
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject(String.valueOf(entry.getValue()));
+                JSObject item = new JSObject();
+                item.put("alarmId", obj.optInt("alarmId"));
+                item.put("title", obj.optString("title"));
+                item.put("triggerAtMillis", obj.optLong("triggerAtMillis"));
+                item.put("kind", obj.optString("kind"));
+                alarms.put(item);
+            } catch (Exception ignored) {}
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("persistedCount", alarms.length());
+        ret.put("alarms", alarms);
+        ret.put("lastScheduleMethod", statusPrefs.getString(YadetoStatusHelper.KEY_LAST_SCHED_METHOD, "none"));
+        ret.put("lastFiredTitle", statusPrefs.getString(YadetoStatusHelper.KEY_LAST_FIRED_TITLE, ""));
+        ret.put("lastFiredExpectedMs", statusPrefs.getLong(YadetoStatusHelper.KEY_LAST_FIRED_EXPECTED, 0L));
+        ret.put("lastFiredActualMs", statusPrefs.getLong(YadetoStatusHelper.KEY_LAST_FIRED_ACTUAL, 0L));
+        call.resolve(ret);
     }
 
     @PluginMethod

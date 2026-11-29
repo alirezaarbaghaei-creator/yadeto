@@ -2,6 +2,7 @@ package com.yadeto.app;
 
 import android.content.Context;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
@@ -11,15 +12,20 @@ import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.util.Log;
 
 /**
- * Plays the embedded R.raw.yadeto_alarm ringtone via MediaPlayer (USAGE_ALARM)
- * with AudioTrack synthesizer fallback and continuous vibration.
+ * Single-owner native alarm sound + vibration player.
+ * Uses MediaPlayer with R.raw.yadeto_alarm (USAGE_ALARM), requests AudioFocus,
+ * falls back to synthesized AudioTrack if needed, and prevents concurrent players.
  */
 public final class YadetoAlarmSoundPlayer {
 
+    private static final String TAG = "YadetoAlarmSound";
+
     private static MediaPlayer activePlayer;
     private static Vibrator activeVibrator;
+    private static AudioFocusRequest activeFocusRequest;
     private static volatile boolean playingTone = false;
     private static Thread toneThread;
 
@@ -27,6 +33,8 @@ public final class YadetoAlarmSoundPlayer {
 
     public static synchronized void start(Context context, boolean vibrate) {
         stop(context);
+
+        requestAlarmAudioFocus(context);
 
         boolean startedPlayer = false;
         try {
@@ -42,7 +50,10 @@ public final class YadetoAlarmSoundPlayer {
             mp.start();
             activePlayer = mp;
             startedPlayer = true;
-        } catch (Exception ignored) {}
+            Log.i(TAG, "MediaPlayer started with R.raw.yadeto_alarm");
+        } catch (Exception e) {
+            Log.w(TAG, "MediaPlayer failed, falling back to AudioTrack", e);
+        }
 
         if (!startedPlayer) {
             startSynthesizedAlarm();
@@ -66,8 +77,46 @@ public final class YadetoAlarmSoundPlayer {
                     }
                     activeVibrator = v;
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                Log.w(TAG, "Vibrator start failed", e);
+            }
         }
+    }
+
+    private static void requestAlarmAudioFocus(Context context) {
+        try {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+                AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .build();
+                am.requestAudioFocus(req);
+                activeFocusRequest = req;
+            } else {
+                @SuppressWarnings("deprecation")
+                int ignored = am.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static void abandonAlarmAudioFocus(Context context) {
+        try {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activeFocusRequest != null) {
+                am.abandonAudioFocusRequest(activeFocusRequest);
+                activeFocusRequest = null;
+            } else {
+                @SuppressWarnings("deprecation")
+                int ignored = am.abandonAudioFocus(null);
+            }
+        } catch (Exception ignored) {}
     }
 
     private static void startSynthesizedAlarm() {
@@ -139,5 +188,6 @@ public final class YadetoAlarmSoundPlayer {
             Vibrator v = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
             if (v != null) v.cancel();
         } catch (Exception ignored) {}
+        abandonAlarmAudioFocus(context);
     }
 }

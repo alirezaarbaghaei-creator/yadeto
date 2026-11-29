@@ -9,6 +9,23 @@ export interface YadetoAlarmPermissions {
   allGranted: boolean;
 }
 
+export interface ScheduleAlarmResult {
+  scheduled: boolean;
+  method: string;
+  canExact: boolean;
+  notificationsEnabled: boolean;
+  triggerAtMs: number;
+}
+
+export interface NativeAlarmDiagnostics {
+  persistedCount: number;
+  alarms: { alarmId: number; title: string; triggerAtMillis: number; kind: string }[];
+  lastScheduleMethod: string;
+  lastFiredTitle: string;
+  lastFiredExpectedMs: number;
+  lastFiredActualMs: number;
+}
+
 export interface YadetoStatusPluginApi {
   updateStatus: (opts: {
     dateLabel: string;
@@ -26,12 +43,13 @@ export interface YadetoStatusPluginApi {
     vibrate: boolean;
     itemId?: string;
     kind?: string;
-  }) => Promise<void>;
+  }) => Promise<ScheduleAlarmResult>;
   cancelAlarm: (opts: { alarmId: number }) => Promise<void>;
   stopActiveAlarm: () => Promise<void>;
   consumeCompletedTasks: () => Promise<{ ids?: string[] }>;
   checkAlarmPermissions: () => Promise<YadetoAlarmPermissions>;
   requestAlarmPermission: (opts: { type: string }) => Promise<void>;
+  getAlarmDiagnostics: () => Promise<NativeAlarmDiagnostics>;
 }
 
 let cachedPlugin: YadetoStatusPluginApi | null = null;
@@ -56,6 +74,7 @@ export function getYadetoStatusPlugin(): YadetoStatusPluginApi | null {
       consumeCompletedTasks: () => raw.consumeCompletedTasks(),
       checkAlarmPermissions: () => raw.checkAlarmPermissions(),
       requestAlarmPermission: (opts) => raw.requestAlarmPermission(opts),
+      getAlarmDiagnostics: () => raw.getAlarmDiagnostics(),
     };
     return cachedPlugin;
   } catch {
