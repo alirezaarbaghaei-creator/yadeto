@@ -1,6 +1,7 @@
 package com.yadeto.app;
 
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
@@ -26,6 +27,7 @@ public final class YadetoAlarmSoundPlayer {
     private static MediaPlayer activePlayer;
     private static Vibrator activeVibrator;
     private static AudioFocusRequest activeFocusRequest;
+    private static int savedAlarmVolume = -1;
     private static volatile boolean playingTone = false;
     private static Thread toneThread;
 
@@ -35,28 +37,42 @@ public final class YadetoAlarmSoundPlayer {
         stop(context);
 
         requestAlarmAudioFocus(context);
+        int usage = ensureAudibleAlarmVolume(context);
 
         boolean startedPlayer = false;
+        AssetFileDescriptor afd = null;
         try {
-            Uri uri = Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.yadeto_alarm);
             MediaPlayer mp = new MediaPlayer();
             mp.setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setUsage(usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build());
-            mp.setDataSource(context.getApplicationContext(), uri);
+            afd = context.getResources().openRawResourceFd(R.raw.yadeto_alarm);
+            if (afd != null) {
+                mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            } else {
+                Uri uri = Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.yadeto_alarm);
+                mp.setDataSource(context.getApplicationContext(), uri);
+            }
             mp.setLooping(true);
+            mp.setVolume(1.0f, 1.0f);
             mp.prepare();
             mp.start();
             activePlayer = mp;
             startedPlayer = true;
-            Log.i(TAG, "MediaPlayer started with R.raw.yadeto_alarm");
+            Log.i(TAG, "MediaPlayer started with R.raw.yadeto_alarm usage=" + usage);
         } catch (Exception e) {
             Log.w(TAG, "MediaPlayer failed, falling back to AudioTrack", e);
+        } finally {
+            if (afd != null) {
+                try {
+                    afd.close();
+                } catch (Exception ignored) {}
+            }
         }
 
         if (!startedPlayer) {
-            startSynthesizedAlarm();
+            startSynthesizedAlarm(usage);
         }
 
         if (vibrate) {
@@ -80,6 +96,48 @@ public final class YadetoAlarmSoundPlayer {
             } catch (Exception e) {
                 Log.w(TAG, "Vibrator start failed", e);
             }
+        }
+    }
+
+    /**
+     * Ensures alarm playback is audible even if STREAM_ALARM is muted (volume 0).
+     * Temporarily raises STREAM_ALARM and falls back to USAGE_MEDIA if DND blocks it.
+     */
+    private static int ensureAudibleAlarmVolume(Context context) {
+        try {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return AudioAttributes.USAGE_ALARM;
+            int current = am.getStreamVolume(AudioManager.STREAM_ALARM);
+            if (current == 0) {
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+                int target = Math.max(1, Math.round(max * 0.7f));
+                try {
+                    am.setStreamVolume(AudioManager.STREAM_ALARM, target, 0);
+                    if (am.getStreamVolume(AudioManager.STREAM_ALARM) > 0) {
+                        savedAlarmVolume = current;
+                        return AudioAttributes.USAGE_ALARM;
+                    }
+                } catch (SecurityException se) {
+                    Log.w(TAG, "Cannot raise STREAM_ALARM due to DND; falling back to USAGE_MEDIA", se);
+                }
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) > 0) {
+                    return AudioAttributes.USAGE_MEDIA;
+                }
+            }
+        } catch (Exception ignored) {}
+        return AudioAttributes.USAGE_ALARM;
+    }
+
+    private static void restoreAlarmVolume(Context context) {
+        if (savedAlarmVolume < 0) return;
+        try {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.setStreamVolume(AudioManager.STREAM_ALARM, savedAlarmVolume, 0);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            savedAlarmVolume = -1;
         }
     }
 
@@ -119,7 +177,7 @@ public final class YadetoAlarmSoundPlayer {
         } catch (Exception ignored) {}
     }
 
-    private static void startSynthesizedAlarm() {
+    private static void startSynthesizedAlarm(int usage) {
         playingTone = true;
         toneThread = new Thread(() -> {
             int sampleRate = 22050;
@@ -135,7 +193,7 @@ public final class YadetoAlarmSoundPlayer {
             try {
                 track = new AudioTrack(
                     new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setUsage(usage)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build(),
                     new AudioFormat.Builder()
@@ -189,5 +247,6 @@ public final class YadetoAlarmSoundPlayer {
             if (v != null) v.cancel();
         } catch (Exception ignored) {}
         abandonAlarmAudioFocus(context);
+        restoreAlarmVolume(context);
     }
 }

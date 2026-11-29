@@ -543,7 +543,9 @@ export function AccountPage() {
                 <div className="flex justify-between">
                   <span className="text-slate-500">روش ثبت Native:</span>
                   <span className="font-mono text-[10px] font-bold">
-                    {diagNative?.lastScheduleMethod || diagJs?.lastMethod || '—'}
+                    {(diagNative?.lastScheduleMethod && diagNative.lastScheduleMethod !== 'none'
+                      ? diagNative.lastScheduleMethod
+                      : diagJs?.lastMethod) || '—'}
                   </span>
                 </div>
                 <div className="flex justify-between">
