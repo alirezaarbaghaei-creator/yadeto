@@ -185,12 +185,18 @@ public class YadetoStatusPlugin extends Plugin {
             fullScreenIntent = nm != null && nm.canUseFullScreenIntent();
         }
 
+        boolean canDrawOverlays = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            canDrawOverlays = Settings.canDrawOverlays(ctx);
+        }
+
         JSObject ret = new JSObject();
         ret.put("notifications", notifications);
         ret.put("exactAlarm", exactAlarm);
         ret.put("batteryIgnored", batteryIgnored);
         ret.put("fullScreenIntent", fullScreenIntent);
-        ret.put("allGranted", notifications && exactAlarm && batteryIgnored && fullScreenIntent);
+        ret.put("canDrawOverlays", canDrawOverlays);
+        ret.put("allGranted", notifications && exactAlarm && batteryIgnored && fullScreenIntent && canDrawOverlays);
         call.resolve(ret);
     }
 
@@ -210,6 +216,9 @@ public class YadetoStatusPlugin extends Plugin {
                 intent.setData(Uri.parse("package:" + pkg));
             } else if ("fullScreenIntent".equals(type) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 intent = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                intent.setData(Uri.parse("package:" + pkg));
+            } else if ("overlay".equals(type) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
                 intent.setData(Uri.parse("package:" + pkg));
             } else if ("notifications".equals(type) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);

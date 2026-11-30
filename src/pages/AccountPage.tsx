@@ -504,25 +504,87 @@ export function AccountPage() {
               </div>
 
               {diagPerms && (
-                <div className="grid grid-cols-3 gap-1.5 text-center">
-                  <div className="rounded-lg bg-white p-1.5 border border-slate-100">
-                    <div className="text-[10px] text-slate-400">اعلان‌ها</div>
-                    <div className={`font-bold ${diagPerms.notifications ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      {diagPerms.notifications ? 'فعال ✓' : 'غیرفعال ✗'}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-1.5 text-center">
+                    <div className="rounded-lg bg-white p-1.5 border border-slate-100">
+                      <div className="text-[10px] text-slate-400">اعلان‌ها</div>
+                      <div className={`font-bold ${diagPerms.notifications ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        {diagPerms.notifications ? 'فعال ✓' : 'غیرفعال ✗'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1.5 border border-slate-100">
+                      <div className="text-[10px] text-slate-400">آلارم دقیق</div>
+                      <div className={`font-bold ${diagPerms.exactAlarm ? 'text-emerald-600' : 'text-amber-600'}`}>
+                        {diagPerms.exactAlarm ? 'مجاز ✓' : 'محدود !'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1.5 border border-slate-100">
+                      <div className="text-[10px] text-slate-400">باتری</div>
+                      <div className={`font-bold ${diagPerms.batteryIgnored ? 'text-emerald-600' : 'text-amber-600'}`}>
+                        {diagPerms.batteryIgnored ? 'آزاد ✓' : 'محدود !'}
+                      </div>
                     </div>
                   </div>
-                  <div className="rounded-lg bg-white p-1.5 border border-slate-100">
-                    <div className="text-[10px] text-slate-400">آلارم دقیق</div>
-                    <div className={`font-bold ${diagPerms.exactAlarm ? 'text-emerald-600' : 'text-amber-600'}`}>
-                      {diagPerms.exactAlarm ? 'مجاز ✓' : 'محدود !'}
+                  <div className="grid grid-cols-2 gap-1.5 text-center">
+                    <div className="rounded-lg bg-white p-1.5 border border-slate-100">
+                      <div className="text-[10px] text-slate-400">نمایش روی برنامه‌ها</div>
+                      <div className={`font-bold ${diagPerms.canDrawOverlays ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        {diagPerms.canDrawOverlays ? 'مجاز ✓' : 'غیرفعال ✗'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1.5 border border-slate-100">
+                      <div className="text-[10px] text-slate-400">نمایش تمام‌صفحه</div>
+                      <div className={`font-bold ${diagPerms.fullScreenIntent ? 'text-emerald-600' : 'text-amber-600'}`}>
+                        {diagPerms.fullScreenIntent ? 'مجاز ✓' : 'محدود !'}
+                      </div>
                     </div>
                   </div>
-                  <div className="rounded-lg bg-white p-1.5 border border-slate-100">
-                    <div className="text-[10px] text-slate-400">باتری</div>
-                    <div className={`font-bold ${diagPerms.batteryIgnored ? 'text-emerald-600' : 'text-amber-600'}`}>
-                      {diagPerms.batteryIgnored ? 'آزاد ✓' : 'محدود !'}
+
+                  {(!diagPerms.canDrawOverlays || !diagPerms.batteryIgnored || !diagPerms.fullScreenIntent) && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 space-y-2">
+                      <p className="text-[11px] font-bold text-amber-800">
+                        ⚠️ برای نمایش صفحه آلارم زمانی که برنامه بسته است، مجوزهای زیر لازم است:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {!diagPerms.canDrawOverlays && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const plugin = getYadetoStatusPlugin();
+                              await plugin?.requestAlarmPermission({ type: 'overlay' });
+                            }}
+                            className="rounded-lg bg-amber-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-amber-700"
+                          >
+                            فعال‌سازی «نمایش روی برنامه‌ها»
+                          </button>
+                        )}
+                        {!diagPerms.batteryIgnored && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const plugin = getYadetoStatusPlugin();
+                              await plugin?.requestAlarmPermission({ type: 'battery' });
+                            }}
+                            className="rounded-lg bg-amber-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-amber-700"
+                          >
+                            رفع محدودیت باتری
+                          </button>
+                        )}
+                        {!diagPerms.fullScreenIntent && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const plugin = getYadetoStatusPlugin();
+                              await plugin?.requestAlarmPermission({ type: 'fullScreenIntent' });
+                            }}
+                            className="rounded-lg bg-amber-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-amber-700"
+                          >
+                            مجوز نمایش تمام‌صفحه
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
 

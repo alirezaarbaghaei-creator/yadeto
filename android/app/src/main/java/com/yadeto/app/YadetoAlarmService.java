@@ -8,6 +8,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.provider.Settings;
 import android.util.Log;
 
 public class YadetoAlarmService extends Service {
@@ -66,7 +67,44 @@ public class YadetoAlarmService extends Service {
 
         acquireWakeLock();
         YadetoAlarmSoundPlayer.start(this, vibrate);
+
+        // Launch full-screen alarm activity from the foreground service context.
+        // On Android 10+, startActivity from background is restricted, but a FGS
+        // with SYSTEM_ALERT_WINDOW permission can bypass that restriction.
+        tryLaunchAlarmActivity(alarmId, notifId, title, body);
+
         return START_NOT_STICKY;
+    }
+
+    private void tryLaunchAlarmActivity(int alarmId, int notifId, String title, String body) {
+        try {
+            // Check if we can draw overlays (SYSTEM_ALERT_WINDOW) — this is the
+            // primary gate for launching activities from background on Android 10+.
+            boolean canOverlay = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                canOverlay = Settings.canDrawOverlays(this);
+            }
+
+            if (canOverlay) {
+                Intent openIntent = new Intent(this, YadetoAlarmActivity.class);
+                openIntent.putExtra("alarmId", alarmId);
+                openIntent.putExtra("notifId", notifId);
+                openIntent.putExtra("title", title);
+                openIntent.putExtra("body", body);
+                openIntent.setFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                );
+                startActivity(openIntent);
+                Log.i(TAG, "Launched YadetoAlarmActivity from FGS (overlay granted)");
+            } else {
+                Log.w(TAG, "Cannot launch alarm activity: SYSTEM_ALERT_WINDOW not granted. " +
+                    "Relying on notification fullScreenIntent.");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to launch alarm activity from FGS", e);
+        }
     }
 
     private void acquireWakeLock() {

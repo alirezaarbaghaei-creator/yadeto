@@ -6,6 +6,7 @@ export interface YadetoAlarmPermissions {
   exactAlarm: boolean;
   batteryIgnored: boolean;
   fullScreenIntent: boolean;
+  canDrawOverlays: boolean;
   allGranted: boolean;
 }
 
