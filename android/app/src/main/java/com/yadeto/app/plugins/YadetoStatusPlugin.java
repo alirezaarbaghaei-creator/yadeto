@@ -35,9 +35,11 @@ import org.json.JSONArray;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -331,10 +333,100 @@ public class YadetoStatusPlugin extends Plugin {
         return chunks;
     }
 
+    private boolean playCillaTtsStream(String baseUrl, String text, String voice) {
+        if (baseUrl == null || baseUrl.trim().isEmpty()) return false;
+        String cleanUrl = baseUrl.trim().replaceAll("/+$", "");
+        String endpoint = cleanUrl + "/api/tts/stream";
+        String safeVoice = (voice != null && !voice.trim().isEmpty()) ? voice.trim() : "parisa.wav";
+
+        File tempFile = null;
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(20000);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+
+            String body = "text=" + URLEncoder.encode(text, "UTF-8")
+                + "&model=" + URLEncoder.encode("mini", "UTF-8")
+                + "&voice=" + URLEncoder.encode(safeVoice, "UTF-8");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+
+            if (conn.getResponseCode() != 200) {
+                conn.disconnect();
+                return false;
+            }
+
+            tempFile = new File(getContext().getCacheDir(), "yadeto_cilla_tts.wav");
+            try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tempFile)) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (ttsCancelled) break;
+                    out.write(buf, 0, n);
+                }
+            }
+            conn.disconnect();
+            if (ttsCancelled || !tempFile.exists() || tempFile.length() == 0) return false;
+
+            MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build());
+            mp.setDataSource(tempFile.getAbsolutePath());
+            mp.setVolume(1.0f, 1.0f);
+            final File cleanupFile = tempFile;
+            mp.setOnCompletionListener(p -> {
+                try { p.release(); } catch (Exception ignored) {}
+                synchronized (this) {
+                    if (ttsMediaPlayer == p) ttsMediaPlayer = null;
+                }
+                if (cleanupFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    cleanupFile.delete();
+                }
+            });
+            mp.setOnErrorListener((p, what, extra) -> {
+                try { p.release(); } catch (Exception ignored) {}
+                synchronized (this) {
+                    if (ttsMediaPlayer == p) ttsMediaPlayer = null;
+                }
+                if (cleanupFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    cleanupFile.delete();
+                }
+                return true;
+            });
+            synchronized (this) {
+                if (ttsCancelled) {
+                    mp.release();
+                    return false;
+                }
+                ttsMediaPlayer = mp;
+            }
+            mp.prepare();
+            mp.start();
+            return true;
+        } catch (Exception e) {
+            if (tempFile != null && tempFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            }
+            return false;
+        }
+    }
+
     private boolean playOnlinePersianTts(String text) {
         List<String> chunks = splitTtsChunks(text, 170);
         if (chunks.isEmpty()) return false;
         ttsCancelled = false;
+
+        final boolean[] firstChunkReady = { false };
+        final Object initLock = new Object();
 
         new Thread(() -> {
             for (int idx = 0; idx < chunks.size(); idx++) {
@@ -345,7 +437,7 @@ public class YadetoStatusPlugin extends Plugin {
                     String urlStr = "https://translate.google.com/translate_tts?ie=UTF-8&tl=fa&client=tw-ob&q=" + encoded;
                     HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                     conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36");
-                    conn.setConnectTimeout(7000);
+                    conn.setConnectTimeout(6000);
                     conn.setReadTimeout(7000);
                     if (conn.getResponseCode() != 200) {
                         conn.disconnect();
@@ -362,6 +454,13 @@ public class YadetoStatusPlugin extends Plugin {
                     }
                     conn.disconnect();
                     if (ttsCancelled || !tempFile.exists() || tempFile.length() == 0) break;
+
+                    if (idx == 0) {
+                        synchronized (initLock) {
+                            firstChunkReady[0] = true;
+                            initLock.notifyAll();
+                        }
+                    }
 
                     final Object lock = new Object();
                     final boolean[] done = { false };
@@ -414,8 +513,17 @@ public class YadetoStatusPlugin extends Plugin {
                     }
                 }
             }
+            synchronized (initLock) {
+                initLock.notifyAll();
+            }
         }).start();
-        return true;
+
+        synchronized (initLock) {
+            try {
+                initLock.wait(6500);
+            } catch (InterruptedException ignored) {}
+        }
+        return firstChunkReady[0];
     }
 
     @PluginMethod
@@ -451,6 +559,8 @@ public class YadetoStatusPlugin extends Plugin {
     public void speakText(PluginCall call) {
         String text = call.getString("text", "");
         String lang = call.getString("lang", "fa-IR");
+        String cillaTtsUrl = call.getString("cillaTtsUrl", "");
+        String voice = call.getString("voice", "parisa.wav");
         if (text == null || text.trim().isEmpty()) {
             JSObject ret = new JSObject();
             ret.put("spoken", false);
@@ -462,46 +572,81 @@ public class YadetoStatusPlugin extends Plugin {
         stopTtsPlayback();
         ttsCancelled = false;
 
-        if (tts != null && ttsReady) {
-            if (isPersianTtsAvailable(tts)) {
-                int langRes = tts.setLanguage(targetLocale);
-                if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts.setLanguage(new Locale("fa"));
+        // 1. Primary if configured: Cilla Persian TTS REST API (/api/tts/stream)
+        if (cillaTtsUrl != null && !cillaTtsUrl.trim().isEmpty()) {
+            new Thread(() -> {
+                boolean cillaOk = playCillaTtsStream(cillaTtsUrl, cleanText, voice);
+                if (cillaOk) {
+                    JSObject ret = new JSObject();
+                    ret.put("spoken", true);
+                    ret.put("engine", "cilla");
+                    call.resolve(ret);
+                } else {
+                    speakViaDeviceOrOnline(call, cleanText, targetLocale);
                 }
-                tts.setSpeechRate(1.0f);
-                int res = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "yadeto_tts");
-                JSObject ret = new JSObject();
-                ret.put("spoken", res == TextToSpeech.SUCCESS);
-                call.resolve(ret);
-                return;
-            }
-            // Device TTS lacks Persian voice pack — use native online Persian TTS stream
-            boolean ok = playOnlinePersianTts(cleanText);
-            JSObject ret = new JSObject();
-            ret.put("spoken", ok);
-            call.resolve(ret);
+            }).start();
             return;
         }
 
-        tts = new TextToSpeech(getContext().getApplicationContext(), status -> {
-            if (status == TextToSpeech.SUCCESS && tts != null && isPersianTtsAvailable(tts)) {
-                ttsReady = true;
+        new Thread(() -> speakViaDeviceOrOnline(call, cleanText, targetLocale)).start();
+    }
+
+    private void speakViaDeviceOrOnline(PluginCall call, String cleanText, Locale targetLocale) {
+        if (tts != null && ttsReady && isPersianTtsAvailable(tts)) {
+            int langRes = tts.setLanguage(targetLocale);
+            if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.setLanguage(new Locale("fa"));
+            }
+            tts.setSpeechRate(1.0f);
+            int res = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "yadeto_tts");
+            if (res == TextToSpeech.SUCCESS) {
+                JSObject ret = new JSObject();
+                ret.put("spoken", true);
+                ret.put("engine", "android_tts");
+                call.resolve(ret);
+                return;
+            }
+        }
+
+        if (tts == null) {
+            final Object ttsInitLock = new Object();
+            final boolean[] initDone = { false };
+            tts = new TextToSpeech(getContext().getApplicationContext(), status -> {
+                if (status == TextToSpeech.SUCCESS && tts != null) {
+                    ttsReady = true;
+                }
+                synchronized (ttsInitLock) {
+                    initDone[0] = true;
+                    ttsInitLock.notifyAll();
+                }
+            });
+            synchronized (ttsInitLock) {
+                try {
+                    if (!initDone[0]) ttsInitLock.wait(2500);
+                } catch (InterruptedException ignored) {}
+            }
+            if (ttsReady && isPersianTtsAvailable(tts)) {
                 int langRes = tts.setLanguage(targetLocale);
                 if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
                     tts.setLanguage(new Locale("fa"));
                 }
                 tts.setSpeechRate(1.0f);
                 int res = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "yadeto_tts");
-                JSObject ret = new JSObject();
-                ret.put("spoken", res == TextToSpeech.SUCCESS);
-                call.resolve(ret);
-            } else {
-                boolean ok = playOnlinePersianTts(cleanText);
-                JSObject ret = new JSObject();
-                ret.put("spoken", ok);
-                call.resolve(ret);
+                if (res == TextToSpeech.SUCCESS) {
+                    JSObject ret = new JSObject();
+                    ret.put("spoken", true);
+                    ret.put("engine", "android_tts");
+                    call.resolve(ret);
+                    return;
+                }
             }
-        });
+        }
+
+        boolean onlineOk = playOnlinePersianTts(cleanText);
+        JSObject ret = new JSObject();
+        ret.put("spoken", onlineOk);
+        ret.put("engine", onlineOk ? "online_tts" : "none");
+        call.resolve(ret);
     }
 
     @PluginMethod

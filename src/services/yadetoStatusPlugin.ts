@@ -51,7 +51,12 @@ export interface YadetoStatusPluginApi {
   checkAlarmPermissions: () => Promise<YadetoAlarmPermissions>;
   requestAlarmPermission: (opts: { type: string }) => Promise<void>;
   getAlarmDiagnostics: () => Promise<NativeAlarmDiagnostics>;
-  speakText: (opts: { text: string; lang?: string }) => Promise<{ spoken: boolean }>;
+  speakText: (opts: {
+    text: string;
+    lang?: string;
+    cillaTtsUrl?: string;
+    voice?: string;
+  }) => Promise<{ spoken: boolean; engine?: string }>;
   stopSpeaking: () => Promise<void>;
   recognizeSpeech: () => Promise<{ text: string }>;
 }

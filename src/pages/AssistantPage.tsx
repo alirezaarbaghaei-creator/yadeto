@@ -233,6 +233,14 @@ export function AssistantPage() {
   const [isListening, setIsListening] = useState(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [showTtsConfig, setShowTtsConfig] = useState(false);
+  const [cillaTtsUrl, setCillaTtsUrl] = useState<string>(
+    () => getStoredItem('YADETO_cilla_tts_url') ?? '',
+  );
+  const [cillaVoice, setCillaVoice] = useState<string>(
+    () => getStoredItem('YADETO_cilla_tts_voice') ?? 'parisa.wav',
+  );
+  const webAudioRef = useRef<HTMLAudioElement | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const voiceReplyRef = useRef(false);
@@ -273,6 +281,15 @@ export function AssistantPage() {
 
   const stopSpeaking = useCallback(() => {
     void getYadetoStatusPlugin()?.stopSpeaking?.().catch(() => {});
+    if (webAudioRef.current) {
+      try {
+        webAudioRef.current.pause();
+        webAudioRef.current.src = '';
+      } catch {
+        /* ignore */
+      }
+      webAudioRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -282,37 +299,89 @@ export function AssistantPage() {
     }
   }, []);
 
-  const speakText = useCallback(async (text: string, force = false) => {
-    if (!force && !voiceReplyRef.current) return;
-    const clean = text.replace(/[•*#✓`~_]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!clean) return;
+  const speakText = useCallback(
+    async (text: string, force = false) => {
+      if (!force && !voiceReplyRef.current) return;
+      const clean = text
+        .replace(/[•*#✓`~_]/g, ' ')
+        .replace(/(\d{1,2}):(\d{2})/g, '$1 و $2 دقیقه')
+        .replace(/%/g, ' درصد ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean) return;
 
-    const plugin = getYadetoStatusPlugin();
-    if (plugin?.speakText) {
-      try {
-        const res = await plugin.speakText({ text: clean, lang: 'fa-IR' });
-        if (res?.spoken) return;
-      } catch {
-        /* fallback to Web speechSynthesis */
-      }
-    }
+      stopSpeaking();
 
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(clean);
-      utterance.lang = 'fa-IR';
-      utterance.rate = 1;
-      const voices = window.speechSynthesis.getVoices();
-      const faVoice = voices.find((v) => v.lang.toLowerCase().startsWith('fa'));
-      if (faVoice) {
-        utterance.voice = faVoice;
+      const plugin = getYadetoStatusPlugin();
+      if (plugin?.speakText) {
+        try {
+          const res = await plugin.speakText({
+            text: clean,
+            lang: 'fa-IR',
+            cillaTtsUrl: cillaTtsUrl.trim(),
+            voice: cillaVoice,
+          });
+          if (res?.spoken) return;
+        } catch {
+          /* fallback below */
+        }
       }
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      /* ignore TTS errors on unsupported devices */
-    }
-  }, []);
+
+      // Web / fallback: try configured Cilla TTS server directly
+      if (cillaTtsUrl.trim()) {
+        try {
+          const form = new URLSearchParams({
+            text: clean,
+            model: 'mini',
+            voice: cillaVoice,
+          });
+          const resp = await fetch(`${cillaTtsUrl.trim().replace(/\/+$/, '')}/api/tts/stream`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body: form.toString(),
+          });
+          if (resp.ok) {
+            const blob = await resp.blob();
+            const audioUrl = URL.createObjectURL(blob);
+            const audio = new Audio(audioUrl);
+            webAudioRef.current = audio;
+            audio.onended = () => URL.revokeObjectURL(audioUrl);
+            await audio.play();
+            return;
+          }
+        } catch {
+          /* fallback to speechSynthesis */
+        }
+      }
+
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(clean);
+          utterance.lang = 'fa-IR';
+          utterance.rate = 1;
+          const voices = window.speechSynthesis.getVoices();
+          const faVoice = voices.find((v) => v.lang.toLowerCase().startsWith('fa'));
+          if (faVoice) {
+            utterance.voice = faVoice;
+          }
+          if (faVoice || !plugin) {
+            window.speechSynthesis.speak(utterance);
+            return;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+
+      if (force) {
+        setVoiceError(
+          'گوینده فارسی در دسترس نیست. آدرس سرور Cilla TTS را در تنظیمات گوینده وارد کنید یا بسته صدای فارسی گوگل را روی گوشی فعال نمایید.',
+        );
+      }
+    },
+    [cillaTtsUrl, cillaVoice, stopSpeaking],
+  );
 
   const lastSpokenIdRef = useRef<string | null>(messages[messages.length - 1]?.id ?? null);
   useEffect(() => {
@@ -1500,6 +1569,20 @@ export function AssistantPage() {
             <span className="hidden sm:inline">{voiceReplyEnabled ? 'گوینده فارسی فعال' : 'گوینده فارسی'}</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowTtsConfig((v) => !v)}
+            className={`flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              cillaTtsUrl.trim()
+                ? 'border-primary-300 bg-primary-50 text-primary-700'
+                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+            }`}
+            title="تنظیم سرور Cilla Persian TTS"
+          >
+            <Zap className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Cilla TTS</span>
+          </button>
+
           {messages.length > 1 && (
             <button
               onClick={handleResetChat}
@@ -1514,6 +1597,46 @@ export function AssistantPage() {
       </div>
 
       {/* Offline sleep banner */}
+      {showTtsConfig && (
+        <div className="mb-2.5 rounded-2xl border border-primary-200 bg-primary-50/70 p-3 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-primary-900">اتصال به سرور گوینده فارسی (Cilla Persian TTS)</span>
+            <button
+              type="button"
+              onClick={() => setShowTtsConfig(false)}
+              className="text-slate-400 hover:text-slate-700"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="url"
+              dir="ltr"
+              value={cillaTtsUrl}
+              onChange={(e) => {
+                setCillaTtsUrl(e.target.value);
+                setStoredItem('YADETO_cilla_tts_url', e.target.value);
+              }}
+              placeholder="http://192.168.1.10:8000"
+              className="flex-1 rounded-xl border border-primary-200 bg-white px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-primary-300"
+            />
+            <select
+              value={cillaVoice}
+              onChange={(e) => {
+                setCillaVoice(e.target.value);
+                setStoredItem('YADETO_cilla_tts_voice', e.target.value);
+              }}
+              className="rounded-xl border border-primary-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+            >
+              <option value="parisa.wav">پریسا (زن)</option>
+              <option value="voice1.wav">سارا (زن)</option>
+              <option value="voice2.wav">امیر (مرد)</option>
+            </select>
+          </div>
+        </div>
+      )}
+
       {!isOnline && (
         <div className="mb-2.5 flex items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
