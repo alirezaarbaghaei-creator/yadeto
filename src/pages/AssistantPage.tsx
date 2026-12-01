@@ -235,7 +235,7 @@ export function AssistantPage() {
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [showTtsConfig, setShowTtsConfig] = useState(false);
   const [cillaTtsUrl, setCillaTtsUrl] = useState<string>(
-    () => getStoredItem('YADETO_cilla_tts_url') ?? '',
+    () => getStoredItem('YADETO_cilla_tts_url') || 'https://sound.yadeto.site',
   );
   const [cillaVoice, setCillaVoice] = useState<string>(
     () => getStoredItem('YADETO_cilla_tts_voice') ?? 'parisa.wav',
