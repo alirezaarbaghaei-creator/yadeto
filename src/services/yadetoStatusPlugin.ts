@@ -53,6 +53,7 @@ export interface YadetoStatusPluginApi {
   getAlarmDiagnostics: () => Promise<NativeAlarmDiagnostics>;
   speakText: (opts: { text: string; lang?: string }) => Promise<{ spoken: boolean }>;
   stopSpeaking: () => Promise<void>;
+  recognizeSpeech: () => Promise<{ text: string }>;
 }
 
 let cachedPlugin: YadetoStatusPluginApi | null = null;
@@ -80,6 +81,7 @@ export function getYadetoStatusPlugin(): YadetoStatusPluginApi | null {
       getAlarmDiagnostics: () => raw.getAlarmDiagnostics(),
       speakText: (opts) => raw.speakText(opts),
       stopSpeaking: () => raw.stopSpeaking(),
+      recognizeSpeech: () => raw.recognizeSpeech(),
     };
     return cachedPlugin;
   } catch {

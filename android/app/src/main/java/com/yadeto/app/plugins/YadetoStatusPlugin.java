@@ -1,18 +1,21 @@
 package com.yadeto.app.plugins;
 
+import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 
-import java.util.Locale;
-
+import androidx.activity.result.ActivityResult;
 import androidx.core.app.NotificationManagerCompat;
 
 import com.getcapacitor.JSArray;
@@ -20,6 +23,7 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.yadeto.app.YadetoAlarmActionReceiver;
 import com.yadeto.app.YadetoAlarmService;
@@ -28,14 +32,27 @@ import com.yadeto.app.YadetoStatusHelper;
 
 import org.json.JSONArray;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
 @CapacitorPlugin(name = "YadetoStatus")
 public class YadetoStatusPlugin extends Plugin {
 
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
+    private MediaPlayer ttsMediaPlayer;
+    private volatile boolean ttsCancelled = false;
 
     @Override
     protected void handleOnDestroy() {
+        stopTtsPlayback();
         if (tts != null) {
             try {
                 tts.stop();
@@ -271,6 +288,165 @@ public class YadetoStatusPlugin extends Plugin {
         }
     }
 
+    private synchronized void stopTtsPlayback() {
+        ttsCancelled = true;
+        if (tts != null) {
+            try {
+                tts.stop();
+            } catch (Exception ignored) {}
+        }
+        if (ttsMediaPlayer != null) {
+            try {
+                if (ttsMediaPlayer.isPlaying()) ttsMediaPlayer.stop();
+                ttsMediaPlayer.release();
+            } catch (Exception ignored) {}
+            ttsMediaPlayer = null;
+        }
+    }
+
+    private boolean isPersianTtsAvailable(TextToSpeech engine) {
+        if (engine == null) return false;
+        try {
+            int r1 = engine.isLanguageAvailable(new Locale("fa", "IR"));
+            int r2 = engine.isLanguageAvailable(new Locale("fa"));
+            return r1 >= TextToSpeech.LANG_AVAILABLE || r2 >= TextToSpeech.LANG_AVAILABLE;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private List<String> splitTtsChunks(String text, int maxLen) {
+        List<String> chunks = new ArrayList<>();
+        String remaining = text.trim();
+        while (!remaining.isEmpty()) {
+            if (remaining.length() <= maxLen) {
+                chunks.add(remaining);
+                break;
+            }
+            int cut = remaining.lastIndexOf(' ', maxLen);
+            if (cut <= 0) cut = maxLen;
+            chunks.add(remaining.substring(0, cut).trim());
+            remaining = remaining.substring(cut).trim();
+        }
+        return chunks;
+    }
+
+    private boolean playOnlinePersianTts(String text) {
+        List<String> chunks = splitTtsChunks(text, 170);
+        if (chunks.isEmpty()) return false;
+        ttsCancelled = false;
+
+        new Thread(() -> {
+            for (int idx = 0; idx < chunks.size(); idx++) {
+                if (ttsCancelled) break;
+                File tempFile = null;
+                try {
+                    String encoded = URLEncoder.encode(chunks.get(idx), "UTF-8");
+                    String urlStr = "https://translate.google.com/translate_tts?ie=UTF-8&tl=fa&client=tw-ob&q=" + encoded;
+                    HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36");
+                    conn.setConnectTimeout(7000);
+                    conn.setReadTimeout(7000);
+                    if (conn.getResponseCode() != 200) {
+                        conn.disconnect();
+                        break;
+                    }
+                    tempFile = new File(getContext().getCacheDir(), "yadeto_tts_" + idx + ".mp3");
+                    try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tempFile)) {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            if (ttsCancelled) break;
+                            out.write(buf, 0, n);
+                        }
+                    }
+                    conn.disconnect();
+                    if (ttsCancelled || !tempFile.exists() || tempFile.length() == 0) break;
+
+                    final Object lock = new Object();
+                    final boolean[] done = { false };
+                    MediaPlayer mp = new MediaPlayer();
+                    mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+                    mp.setDataSource(tempFile.getAbsolutePath());
+                    mp.setVolume(1.0f, 1.0f);
+                    mp.setOnCompletionListener(p -> {
+                        synchronized (lock) {
+                            done[0] = true;
+                            lock.notifyAll();
+                        }
+                    });
+                    mp.setOnErrorListener((p, what, extra) -> {
+                        synchronized (lock) {
+                            done[0] = true;
+                            lock.notifyAll();
+                        }
+                        return true;
+                    });
+                    synchronized (this) {
+                        if (ttsCancelled) {
+                            mp.release();
+                            break;
+                        }
+                        ttsMediaPlayer = mp;
+                    }
+                    mp.prepare();
+                    mp.start();
+                    synchronized (lock) {
+                        while (!done[0] && !ttsCancelled) {
+                            lock.wait(15000);
+                        }
+                    }
+                    synchronized (this) {
+                        if (ttsMediaPlayer == mp) ttsMediaPlayer = null;
+                    }
+                    try {
+                        mp.release();
+                    } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                    break;
+                } finally {
+                    if (tempFile != null && tempFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tempFile.delete();
+                    }
+                }
+            }
+        }).start();
+        return true;
+    }
+
+    @PluginMethod
+    public void recognizeSpeech(PluginCall call) {
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR");
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "fa-IR");
+            intent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true);
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "به فارسی صحبت کنید...");
+            startActivityForResult(call, intent, "handleSpeechResult");
+        } catch (Exception e) {
+            call.reject("سرویس تشخیص گفتار روی این دستگاه در دسترس نیست", e);
+        }
+    }
+
+    @ActivityCallback
+    private void handleSpeechResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject ret = new JSObject();
+        if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+            ArrayList<String> matches = result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
+            ret.put("text", text != null ? text.trim() : "");
+        } else {
+            ret.put("text", "");
+        }
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void speakText(PluginCall call) {
         String text = call.getString("text", "");
@@ -283,22 +459,32 @@ public class YadetoStatusPlugin extends Plugin {
         }
         final String cleanText = text.trim();
         final Locale targetLocale = Locale.forLanguageTag(lang != null && !lang.isEmpty() ? lang : "fa-IR");
+        stopTtsPlayback();
+        ttsCancelled = false;
 
         if (tts != null && ttsReady) {
-            int langRes = tts.setLanguage(targetLocale);
-            if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts.setLanguage(new Locale("fa"));
+            if (isPersianTtsAvailable(tts)) {
+                int langRes = tts.setLanguage(targetLocale);
+                if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(new Locale("fa"));
+                }
+                tts.setSpeechRate(1.0f);
+                int res = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "yadeto_tts");
+                JSObject ret = new JSObject();
+                ret.put("spoken", res == TextToSpeech.SUCCESS);
+                call.resolve(ret);
+                return;
             }
-            tts.setSpeechRate(1.0f);
-            int res = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "yadeto_tts");
+            // Device TTS lacks Persian voice pack — use native online Persian TTS stream
+            boolean ok = playOnlinePersianTts(cleanText);
             JSObject ret = new JSObject();
-            ret.put("spoken", res == TextToSpeech.SUCCESS);
+            ret.put("spoken", ok);
             call.resolve(ret);
             return;
         }
 
         tts = new TextToSpeech(getContext().getApplicationContext(), status -> {
-            if (status == TextToSpeech.SUCCESS && tts != null) {
+            if (status == TextToSpeech.SUCCESS && tts != null && isPersianTtsAvailable(tts)) {
                 ttsReady = true;
                 int langRes = tts.setLanguage(targetLocale);
                 if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -310,8 +496,9 @@ public class YadetoStatusPlugin extends Plugin {
                 ret.put("spoken", res == TextToSpeech.SUCCESS);
                 call.resolve(ret);
             } else {
+                boolean ok = playOnlinePersianTts(cleanText);
                 JSObject ret = new JSObject();
-                ret.put("spoken", false);
+                ret.put("spoken", ok);
                 call.resolve(ret);
             }
         });
@@ -319,11 +506,7 @@ public class YadetoStatusPlugin extends Plugin {
 
     @PluginMethod
     public void stopSpeaking(PluginCall call) {
-        if (tts != null) {
-            try {
-                tts.stop();
-            } catch (Exception ignored) {}
-        }
+        stopTtsPlayback();
         call.resolve();
     }
 }

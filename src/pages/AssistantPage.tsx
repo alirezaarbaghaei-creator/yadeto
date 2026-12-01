@@ -1250,6 +1250,28 @@ export function AssistantPage() {
       /* continue to web speech check */
     }
 
+    // On native Android APK, use Android's built-in Persian speech recognizer
+    // because Android WebView usually does not support window.SpeechRecognition.
+    const statusPlugin = getYadetoStatusPlugin();
+    if (statusPlugin?.recognizeSpeech) {
+      stopSpeaking();
+      setIsListening(true);
+      try {
+        const res = await statusPlugin.recognizeSpeech();
+        const spokenText = (res?.text ?? '').trim();
+        if (spokenText && !thinking) {
+          setInput('');
+          pushMessage({ role: 'user', content: spokenText });
+          void processUserInput(spokenText);
+        }
+      } catch {
+        setVoiceError('تشخیص گفتار فارسی روی این دستگاه در دسترس نیست یا لغو شد.');
+      } finally {
+        setIsListening(false);
+      }
+      return;
+    }
+
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       setVoiceError('مرورگر شما از تبدیل گفتار به متن پشتیبانی نمی‌کند.');
