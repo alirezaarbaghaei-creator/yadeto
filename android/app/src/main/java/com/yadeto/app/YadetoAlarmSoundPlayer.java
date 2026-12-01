@@ -107,22 +107,29 @@ public final class YadetoAlarmSoundPlayer {
         try {
             AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return AudioAttributes.USAGE_ALARM;
-            int current = am.getStreamVolume(AudioManager.STREAM_ALARM);
-            if (current == 0) {
-                int max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM);
-                int target = Math.max(1, Math.round(max * 0.7f));
+
+            int alarmVol = am.getStreamVolume(AudioManager.STREAM_ALARM);
+            int alarmMax = am.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+            int musicVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+
+            // If STREAM_ALARM is muted or at 0, try to set a safe audible volume
+            if (alarmVol == 0) {
+                int target = Math.max(1, Math.round(alarmMax * 0.7f));
                 try {
                     am.setStreamVolume(AudioManager.STREAM_ALARM, target, 0);
                     if (am.getStreamVolume(AudioManager.STREAM_ALARM) > 0) {
-                        savedAlarmVolume = current;
+                        savedAlarmVolume = alarmVol;
                         return AudioAttributes.USAGE_ALARM;
                     }
                 } catch (SecurityException se) {
-                    Log.w(TAG, "Cannot raise STREAM_ALARM due to DND; falling back to USAGE_MEDIA", se);
+                    Log.w(TAG, "Cannot raise STREAM_ALARM due to DND/permissions; falling back to USAGE_MEDIA", se);
                 }
-                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) > 0) {
+                // Fallback to media stream if alarm stream couldn't be unmuted
+                if (musicVol > 0) {
                     return AudioAttributes.USAGE_MEDIA;
                 }
+            } else {
+                return AudioAttributes.USAGE_ALARM;
             }
         } catch (Exception ignored) {}
         return AudioAttributes.USAGE_ALARM;

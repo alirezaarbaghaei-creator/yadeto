@@ -168,6 +168,7 @@ public final class YadetoStatusHelper {
 
         Intent intent = new Intent(context, YadetoBootReceiver.class);
         intent.setAction(Intent.ACTION_DATE_CHANGED);
+        intent.setPackage(context.getPackageName());
         PendingIntent pi = PendingIntent.getBroadcast(
             context,
             DAILY_ALARM_ID,
@@ -176,10 +177,25 @@ public final class YadetoStatusHelper {
         );
 
         long triggerAt = nextMidnight.getTimeInMillis();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
-        } else {
-            am.setExact(AlarmManager.RTC, triggerAt, pi);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
+            } else {
+                am.setExact(AlarmManager.RTC, triggerAt, pi);
+            }
+        } catch (SecurityException se) {
+            Log.w(TAG, "scheduleMidnightUpdate security exception, fallback to setAndAllowWhileIdle", se);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
+            } else {
+                am.set(AlarmManager.RTC, triggerAt, pi);
+            }
         }
     }
 
@@ -424,24 +440,35 @@ public final class YadetoStatusHelper {
             .setAutoCancel(false)
             .setSound(alarmUri)
             .setContentIntent(openPending)
-            .setFullScreenIntent(openPending, true)
-            .setDeleteIntent(stopPending)
-            .addAction(0, "توقف زنگ", stopPending)
-            .addAction(0, "تعویق ۱۰ دقیقه", snoozePending);
+            .setDeleteIntent(stopPending);
 
-        if ("task".equals(kind) && itemId != null && !itemId.isEmpty()) {
-            Intent completeIntent = new Intent(context, YadetoAlarmActionReceiver.class);
-            completeIntent.setAction(YadetoAlarmActionReceiver.ACTION_COMPLETE_TASK);
-            completeIntent.putExtra("alarmId", alarmId);
-            completeIntent.putExtra("notifId", notifId);
-            completeIntent.putExtra("itemId", itemId);
-            PendingIntent completePending = PendingIntent.getBroadcast(
-                context,
-                alarmId + 5000,
-                completeIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-            );
-            builder.addAction(0, "انجام شد ✓", completePending);
+        if ("task".equals(kind)) {
+            // Task actions:
+            // 1) Done ("انجام شد ✓") if itemId present
+            if (itemId != null && !itemId.isEmpty()) {
+                Intent completeIntent = new Intent(context, YadetoAlarmActionReceiver.class);
+                completeIntent.setAction(YadetoAlarmActionReceiver.ACTION_COMPLETE_TASK);
+                completeIntent.putExtra("alarmId", alarmId);
+                completeIntent.putExtra("notifId", notifId);
+                completeIntent.putExtra("itemId", itemId);
+                PendingIntent completePending = PendingIntent.getBroadcast(
+                    context,
+                    alarmId + 5000,
+                    completeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+                builder.addAction(0, "انجام دادم ✓", completePending);
+            }
+            // 2) Stop / Not Done ("توقف / انجام نشد ✕")
+            builder.addAction(0, "انجام ندادم (توقف)", stopPending);
+            // 3) Snooze ("تعویق ۱۰ دقیقه")
+            builder.addAction(0, "تعویق ۱۰ دقیقه", snoozePending);
+        } else {
+            // Event actions:
+            // 1) Stop ("توقف زنگ")
+            builder.addAction(0, "توقف زنگ", stopPending);
+            // 2) Snooze ("تعویق ۱۰ دقیقه")
+            builder.addAction(0, "تعویق ۱۰ دقیقه", snoozePending);
         }
 
         Notification notif = builder.build();

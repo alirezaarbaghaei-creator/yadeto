@@ -81,23 +81,6 @@ public class YadetoAlarmReceiver extends BroadcastReceiver {
                     Log.e(TAG, "Notification permission denied", se);
                 }
             }
-
-            // FGS failed, try launching alarm activity directly as last resort
-            try {
-                boolean canOverlay = true;
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                    canOverlay = android.provider.Settings.canDrawOverlays(context);
-                }
-                if (canOverlay) {
-                    Intent openIntent = new Intent(context, YadetoAlarmActivity.class);
-                    openIntent.putExtra("alarmId", alarmId);
-                    openIntent.putExtra("notifId", notifId);
-                    openIntent.putExtra("title", title);
-                    openIntent.putExtra("body", body);
-                    openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    context.startActivity(openIntent);
-                }
-            } catch (Exception ignored) {}
         }
     }
 }
