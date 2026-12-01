@@ -1,22 +1,23 @@
-﻿import { useEffect, useState } from 'react';
+﻿import { Suspense, lazy, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Sidebar, BottomNav } from '@/components/Navigation';
 import { MobileHeader } from '@/components/MobileHeader';
 import { Dashboard } from '@/pages/Dashboard';
-import { CalendarPage } from '@/pages/CalendarPage';
-import { TasksPage } from '@/pages/TasksPage';
-import { NotesPage } from '@/pages/NotesPage';
-import { AssistantPage } from '@/pages/AssistantPage';
-import { AuthPage } from '@/pages/AuthPage';
-import { AdminPage } from '@/pages/AdminPage';
-import { AccountPage } from '@/pages/AccountPage';
-import { PricingPage } from '@/pages/PricingPage';
-import { PaymentCallback } from '@/pages/PaymentCallback';
-import { PaymentResult } from '@/pages/PaymentResult';
 import { UpgradeModal } from '@/components/UpgradeModal';
 import { QuickAddModal } from '@/components/QuickAddModal';
 import { AlarmOverlay } from '@/components/AlarmOverlay';
+
+const CalendarPage = lazy(() => import('@/pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
+const TasksPage = lazy(() => import('@/pages/TasksPage').then((m) => ({ default: m.TasksPage })));
+const NotesPage = lazy(() => import('@/pages/NotesPage').then((m) => ({ default: m.NotesPage })));
+const AssistantPage = lazy(() => import('@/pages/AssistantPage').then((m) => ({ default: m.AssistantPage })));
+const AuthPage = lazy(() => import('@/pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const AccountPage = lazy(() => import('@/pages/AccountPage').then((m) => ({ default: m.AccountPage })));
+const PricingPage = lazy(() => import('@/pages/PricingPage').then((m) => ({ default: m.PricingPage })));
+const PaymentCallback = lazy(() => import('@/pages/PaymentCallback').then((m) => ({ default: m.PaymentCallback })));
+const PaymentResult = lazy(() => import('@/pages/PaymentResult').then((m) => ({ default: m.PaymentResult })));
 import { startReminderWatcher, requestNotificationPermissions, syncNativeAlarms, consumeNotificationCompletedTasks } from '@/services/calendar/notifications';
 import { syncAndroidStatusAndWidgets } from '@/services/calendar/androidStatus';
 import { useAppStore } from '@/store/appStore';
@@ -46,35 +47,38 @@ function AppShell() {
   const preferences = useCalendarStore((s) => s.preferences);
 
   useEffect(() => {
-    void syncAndroidStatusAndWidgets(
-      tasks,
-      events,
-      preferences?.workStart ?? '08:00',
-      preferences?.workEnd ?? '20:00',
-    );
-    const defaultMin = preferences?.defaultReminder ?? 15;
-    const enabled = preferences?.notificationsEnabled !== false;
-    const items = [
-      ...tasks
-        .filter((t) => t.status === 'pending' && t.dueTime)
-        .map((t) => ({
-          id: t.id,
-          title: t.title,
-          date: t.dueDate,
-          time: t.dueTime,
-          reminder: t.reminder ?? -1,
-          kind: 'task' as const,
+    const timer = window.setTimeout(() => {
+      void syncAndroidStatusAndWidgets(
+        tasks,
+        events,
+        preferences?.workStart ?? '08:00',
+        preferences?.workEnd ?? '20:00',
+      );
+      const defaultMin = preferences?.defaultReminder ?? 15;
+      const enabled = preferences?.notificationsEnabled !== false;
+      const items = [
+        ...tasks
+          .filter((t) => t.status === 'pending' && t.dueTime)
+          .map((t) => ({
+            id: t.id,
+            title: t.title,
+            date: t.dueDate,
+            time: t.dueTime,
+            reminder: t.reminder ?? -1,
+            kind: 'task' as const,
+          })),
+        ...events.map((e) => ({
+          id: e.id,
+          title: e.title,
+          date: e.date,
+          time: e.startTime,
+          reminder: e.reminder ?? defaultMin,
+          kind: 'event' as const,
         })),
-      ...events.map((e) => ({
-        id: e.id,
-        title: e.title,
-        date: e.date,
-        time: e.startTime,
-        reminder: e.reminder ?? defaultMin,
-        kind: 'event' as const,
-      })),
-    ];
-    void syncNativeAlarms(items, enabled);
+      ];
+      void syncNativeAlarms(items, enabled);
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [tasks, events, preferences]);
 
   // Keep date, time, persistent notification, and notification-completed tasks in sync
@@ -265,19 +269,27 @@ function AppShell() {
 
   // Payment callback route: standalone page, no auth required
   if (paymentView === 'callback') {
-    return <PaymentCallback onDone={(oid) => {
-      const newUrl = oid ? `/payment/result?order_id=${oid}` : '/payment/result';
-      window.history.replaceState({}, '', newUrl);
-      setPaymentView('result');
-    }} />;
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-surface" />}>
+        <PaymentCallback onDone={(oid) => {
+          const newUrl = oid ? `/payment/result?order_id=${oid}` : '/payment/result';
+          window.history.replaceState({}, '', newUrl);
+          setPaymentView('result');
+        }} />
+      </Suspense>
+    );
   }
 
   // Payment result route: standalone page, no auth required
   if (paymentView === 'result') {
-    return <PaymentResult onDone={() => {
-      window.history.replaceState({}, '', '/');
-      setPaymentView(null);
-    }} />;
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-surface" />}>
+        <PaymentResult onDone={() => {
+          window.history.replaceState({}, '', '/');
+          setPaymentView(null);
+        }} />
+      </Suspense>
+    );
   }
 
   if (loading) {
@@ -340,7 +352,11 @@ function AppShell() {
     if (!introSeen) {
       return <IntroTour onDone={handleIntroDone} />;
     }
-    return <AuthPage />;
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-surface" />}>
+        <AuthPage />
+      </Suspense>
+    );
   }
 
   const pages: Record<string, React.ReactNode> = {
@@ -374,9 +390,17 @@ function AppShell() {
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             >
-              {pages[currentPage] ?? <Dashboard />}
+              <Suspense
+                fallback={
+                  <div className="flex min-h-[40vh] items-center justify-center">
+                    <div className="h-7 w-7 animate-spin rounded-full border-2 border-primary-200 border-t-primary-600" />
+                  </div>
+                }
+              >
+                {pages[currentPage] ?? <Dashboard />}
+              </Suspense>
             </motion.div>
           </AnimatePresence>
         </div>
