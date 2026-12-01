@@ -9,6 +9,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
+
+import java.util.Locale;
 
 import androidx.core.app.NotificationManagerCompat;
 
@@ -27,6 +30,22 @@ import org.json.JSONArray;
 
 @CapacitorPlugin(name = "YadetoStatus")
 public class YadetoStatusPlugin extends Plugin {
+
+    private TextToSpeech tts;
+    private volatile boolean ttsReady = false;
+
+    @Override
+    protected void handleOnDestroy() {
+        if (tts != null) {
+            try {
+                tts.stop();
+                tts.shutdown();
+            } catch (Exception ignored) {}
+            tts = null;
+            ttsReady = false;
+        }
+        super.handleOnDestroy();
+    }
 
     @PluginMethod
     public void updateStatus(PluginCall call) {
@@ -250,5 +269,61 @@ public class YadetoStatusPlugin extends Plugin {
                 call.reject("Cannot open permission settings", e2);
             }
         }
+    }
+
+    @PluginMethod
+    public void speakText(PluginCall call) {
+        String text = call.getString("text", "");
+        String lang = call.getString("lang", "fa-IR");
+        if (text == null || text.trim().isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("spoken", false);
+            call.resolve(ret);
+            return;
+        }
+        final String cleanText = text.trim();
+        final Locale targetLocale = Locale.forLanguageTag(lang != null && !lang.isEmpty() ? lang : "fa-IR");
+
+        if (tts != null && ttsReady) {
+            int langRes = tts.setLanguage(targetLocale);
+            if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.setLanguage(new Locale("fa"));
+            }
+            tts.setSpeechRate(1.0f);
+            int res = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "yadeto_tts");
+            JSObject ret = new JSObject();
+            ret.put("spoken", res == TextToSpeech.SUCCESS);
+            call.resolve(ret);
+            return;
+        }
+
+        tts = new TextToSpeech(getContext().getApplicationContext(), status -> {
+            if (status == TextToSpeech.SUCCESS && tts != null) {
+                ttsReady = true;
+                int langRes = tts.setLanguage(targetLocale);
+                if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(new Locale("fa"));
+                }
+                tts.setSpeechRate(1.0f);
+                int res = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "yadeto_tts");
+                JSObject ret = new JSObject();
+                ret.put("spoken", res == TextToSpeech.SUCCESS);
+                call.resolve(ret);
+            } else {
+                JSObject ret = new JSObject();
+                ret.put("spoken", false);
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopSpeaking(PluginCall call) {
+        if (tts != null) {
+            try {
+                tts.stop();
+            } catch (Exception ignored) {}
+        }
+        call.resolve();
     }
 }

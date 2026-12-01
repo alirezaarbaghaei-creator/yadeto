@@ -38,6 +38,7 @@ import {
   formatFreeTime,
 } from '@/services/calendar/schedulingEngine';
 import { scheduleTaskReminder } from '@/services/calendar/notifications';
+import { getYadetoStatusPlugin } from '@/services/yadetoStatusPlugin';
 import type { AIIntent, Priority, RecurrenceType, TaskCategory } from '@/types/calendar';
 import {
   getTodayJalali,
@@ -270,13 +271,43 @@ export function AssistantPage() {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages, thinking]);
 
-  const speakText = useCallback((text: string) => {
-    if (!voiceReplyRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const stopSpeaking = useCallback(() => {
+    void getYadetoStatusPlugin()?.stopSpeaking?.().catch(() => {});
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        /* ignore */
+      }
+    }
+  }, []);
+
+  const speakText = useCallback(async (text: string, force = false) => {
+    if (!force && !voiceReplyRef.current) return;
+    const clean = text.replace(/[•*#✓`~_]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+
+    const plugin = getYadetoStatusPlugin();
+    if (plugin?.speakText) {
+      try {
+        const res = await plugin.speakText({ text: clean, lang: 'fa-IR' });
+        if (res?.spoken) return;
+      } catch {
+        /* fallback to Web speechSynthesis */
+      }
+    }
+
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text.replace(/[•*#✓]/g, ' '));
+      const utterance = new SpeechSynthesisUtterance(clean);
       utterance.lang = 'fa-IR';
       utterance.rate = 1;
+      const voices = window.speechSynthesis.getVoices();
+      const faVoice = voices.find((v) => v.lang.toLowerCase().startsWith('fa'));
+      if (faVoice) {
+        utterance.voice = faVoice;
+      }
       window.speechSynthesis.speak(utterance);
     } catch {
       /* ignore TTS errors on unsupported devices */
@@ -288,18 +319,16 @@ export function AssistantPage() {
     const last = messages[messages.length - 1];
     if (last && last.role === 'assistant' && last.id !== lastSpokenIdRef.current) {
       lastSpokenIdRef.current = last.id;
-      speakText(last.content);
+      void speakText(last.content);
     }
   }, [messages, speakText]);
 
   useEffect(() => {
     return () => {
       recognitionRef.current?.stop();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopSpeaking();
     };
-  }, []);
+  }, [stopSpeaking]);
 
   const pushMessage = useCallback((m: Omit<ChatMessage, 'id'>) => {
     setMessages((prev) => {
@@ -1434,8 +1463,8 @@ export function AssistantPage() {
             onClick={() => {
               const next = !voiceReplyEnabled;
               setVoiceReplyEnabled(next);
-              if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-                window.speechSynthesis.cancel();
+              if (!next) {
+                stopSpeaking();
               }
             }}
             className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -1443,10 +1472,10 @@ export function AssistantPage() {
                 ? 'border-accent-300 bg-accent-50 text-accent-700'
                 : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
             }`}
-            title={voiceReplyEnabled ? 'خاموش کردن پاسخ صوتی' : 'روشن کردن پاسخ صوتی'}
+            title={voiceReplyEnabled ? 'خاموش کردن گوینده فارسی' : 'روشن کردن گوینده فارسی'}
           >
             {voiceReplyEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-            <span className="hidden sm:inline">{voiceReplyEnabled ? 'پاسخ صوتی فعال' : 'پاسخ صوتی'}</span>
+            <span className="hidden sm:inline">{voiceReplyEnabled ? 'گوینده فارسی فعال' : 'گوینده فارسی'}</span>
           </button>
 
           {messages.length > 1 && (
@@ -1537,6 +1566,20 @@ export function AssistantPage() {
               )}
 
               <p className="whitespace-pre-line text-right">{m.content}</p>
+
+              {m.role === 'assistant' && m.content.trim().length > 0 && (
+                <div className="flex justify-end pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void speakText(m.content, true)}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-slate-400 hover:bg-slate-100 hover:text-primary-700 transition-colors"
+                    title="پخش صوتی پاسخ به فارسی"
+                  >
+                    <Volume2 className="h-3 w-3" />
+                    <span>پخش صوتی</span>
+                  </button>
+                </div>
+              )}
 
               {/* Structured Action Preview Card */}
               {m.intentData && m.actions && m.actions.length > 0 && renderIntentPreview(m.intentData)}

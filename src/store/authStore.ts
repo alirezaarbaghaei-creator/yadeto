@@ -3,6 +3,8 @@ import * as api from '@/lib/api';
 import type { AppUser } from '@/lib/api';
 import { getItem, setItem, removeItem } from '@/lib/safeStorage';
 import { usePlanStore } from '@/store/planStore';
+import { useCalendarStore } from '@/store/calendarStore';
+import { useAppStore } from '@/store/appStore';
 import type { PlanId } from '@/data/plans';
 
 const CACHED_USER_KEY = 'YADETO_cached_user';
@@ -38,21 +40,30 @@ interface AuthState {
   restoreSession: () => Promise<void>;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   session: null,
   user: null,
   loading: true,
   setSession: (token, user) => {
+    const prevUserId = get().user?.id;
     saveCachedUser(user);
+    // Always clear previous account's local cache when signing in / switching accounts
+    // so old tasks/events/notes never leak or get uploaded to the new account,
+    // then immediately pull the new account's data from DB and cache it locally.
+    if (!prevUserId || prevUserId !== user.id) {
+      useCalendarStore.getState().resetForAccountSwitch();
+    }
     set({ session: { access_token: token }, user });
+    useAppStore.getState().setPage('home');
     if (user.id) {
       usePlanStore.getState().refreshFromUser(
         (user.plan_type as PlanId) ?? 'free',
         user.ai_assistant_usage_this_month ?? 0,
         user.template_usage_this_month ?? 0,
       );
-      usePlanStore.getState().loadPlan(user.id);
+      void usePlanStore.getState().loadPlan(user.id);
     }
+    void useCalendarStore.getState().refresh();
   },
 
   setUser: (user) => {
@@ -84,6 +95,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     await api.signOut();
     saveCachedUser(null);
     usePlanStore.getState().refreshFromUser('free', 0, 0);
+    useCalendarStore.getState().resetForAccountSwitch();
+    useAppStore.getState().setPage('home');
     set({ session: null, user: null });
   },
   restoreSession: async () => {

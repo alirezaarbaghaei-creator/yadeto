@@ -51,6 +51,8 @@ export interface YadetoStatusPluginApi {
   checkAlarmPermissions: () => Promise<YadetoAlarmPermissions>;
   requestAlarmPermission: (opts: { type: string }) => Promise<void>;
   getAlarmDiagnostics: () => Promise<NativeAlarmDiagnostics>;
+  speakText: (opts: { text: string; lang?: string }) => Promise<{ spoken: boolean }>;
+  stopSpeaking: () => Promise<void>;
 }
 
 let cachedPlugin: YadetoStatusPluginApi | null = null;
@@ -76,6 +78,8 @@ export function getYadetoStatusPlugin(): YadetoStatusPluginApi | null {
       checkAlarmPermissions: () => raw.checkAlarmPermissions(),
       requestAlarmPermission: (opts) => raw.requestAlarmPermission(opts),
       getAlarmDiagnostics: () => raw.getAlarmDiagnostics(),
+      speakText: (opts) => raw.speakText(opts),
+      stopSpeaking: () => raw.stopSpeaking(),
     };
     return cachedPlugin;
   } catch {

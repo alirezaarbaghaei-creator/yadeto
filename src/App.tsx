@@ -36,6 +36,7 @@ function AppShell() {
   const currentPage = useAppStore((s) => s.currentPage);
   const setPage = useAppStore((s) => s.setPage);
   const session = useAuthStore((s) => s.session);
+  const user = useAuthStore((s) => s.user);
   const loading = useAuthStore((s) => s.loading);
   const restoreSession = useAuthStore((s) => s.restoreSession);
   const refresh = useCalendarStore((s) => s.refresh);
@@ -348,7 +349,7 @@ function AppShell() {
     tasks: <TasksPage />,
     notes: <NotesPage />,
     assistant: <AssistantPage />,
-    admin: <AdminPage />,
+    admin: user?.is_admin ? <AdminPage /> : <Dashboard />,
     account: <AccountPage />,
     pricing: <PricingPage />,
   };

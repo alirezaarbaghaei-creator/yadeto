@@ -18,6 +18,7 @@ interface CalendarState {
   preferences: UserPreferences | null;
 
   refresh: () => Promise<void>;
+  resetForAccountSwitch: () => void;
   addTask: (task: Partial<Task>) => Task | null;
   updateTask: (id: string, updates: Partial<Task>) => void;
   deleteTask: (id: string) => void;
@@ -85,6 +86,19 @@ export const useCalendarStore = create<CalendarState>((set, get) => ({
         loading: false,
       });
     }
+  },
+
+  resetForAccountSwitch: () => {
+    calendarDb.clearUserCache();
+    set({
+      tasks: [],
+      events: [],
+      notes: [],
+      holidays: calendarDb.loadHolidays(),
+      preferences: null,
+      loaded: false,
+      loading: false,
+    });
   },
 
   addTask: (input) => {

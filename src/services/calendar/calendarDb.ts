@@ -10,8 +10,9 @@
  *    by updatedAt, otherwise local copy stays authoritative.
  */
 import * as api from '@/lib/api';
+import { removeItem } from '@/lib/safeStorage';
 import type { Task, CalendarEvent, Holiday, UserPreferences, Note } from '@/types/calendar';
-import { localGet, localSet } from './storage';
+import { localGet, localSet, localRemove } from './storage';
 import { HOLIDAYS } from '@/data/holidays';
 
 const KEYS = {
@@ -325,6 +326,15 @@ export const calendarDb = {
         /* offline — retried on next pull */
       }
     })();
+  },
+
+  clearUserCache(): void {
+    localRemove(KEYS.tasks);
+    localRemove(KEYS.events);
+    localRemove(KEYS.notes);
+    localRemove(KEYS.preferences);
+    removeItem('YADETO_assistant_messages');
+    removeItem('smart_calendar_assistant_messages');
   },
 };
 

@@ -832,7 +832,7 @@ try {
             $isNewUser = true;
             $newId = gen_uuid();
             $hash = hash_password($password);
-            db()->prepare("INSERT INTO YADETO_users (id, phone, full_name, password_hash, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month, usage_cycle_start) VALUES (?, ?, ?, ?, 10, 'free', 0, 0, ?)")
+            db()->prepare("INSERT INTO YADETO_users (id, phone, full_name, password_hash, is_admin, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month, usage_cycle_start) VALUES (?, ?, ?, ?, 0, 10, 'free', 0, 0, ?)")
                 ->execute([$newId, $phone, $fullName, $hash, now_iso()]);
             $user = ['id' => $newId, 'phone' => $phone, 'full_name' => $fullName, 'is_admin' => 0, 'coins' => 10, 'plan_type' => 'free', 'ai_assistant_usage_this_month' => 0, 'template_usage_this_month' => 0];
         } else {
