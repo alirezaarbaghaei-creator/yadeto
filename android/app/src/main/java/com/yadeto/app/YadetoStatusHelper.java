@@ -383,11 +383,7 @@ public final class YadetoStatusHelper {
             nm.createNotificationChannel(ch);
         }
 
-        Intent openIntent = new Intent(context, YadetoAlarmActivity.class);
-        openIntent.putExtra("alarmId", alarmId);
-        openIntent.putExtra("notifId", notifId);
-        openIntent.putExtra("title", title);
-        openIntent.putExtra("body", body);
+        Intent openIntent = new Intent(context, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent openPending = PendingIntent.getActivity(
             context,
