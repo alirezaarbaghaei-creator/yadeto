@@ -56,6 +56,11 @@ public final class YadetoAlarmSoundPlayer {
             }
             mp.setLooping(true);
             mp.setVolume(1.0f, 1.0f);
+            mp.setOnErrorListener((player, what, extra) -> {
+                Log.w(TAG, "MediaPlayer async error what=" + what + " extra=" + extra);
+                startSynthesizedAlarm(usage);
+                return true;
+            });
             mp.prepare();
             mp.start();
             activePlayer = mp;

@@ -497,7 +497,10 @@ export async function scheduleTaskReminder(
   dueTime: string,
   minutesBefore = 15,
 ): Promise<string | null> {
-  if (!dueDate || !dueTime) return null;
+  if (!dueDate || !dueTime || minutesBefore < 0) return null;
+  // On native Android, syncNativeAlarms() in App.tsx is the single source of truth
+  // for scheduling alarms with proper itemId, kind, buttons, and cancellation.
+  if (isNativeApp()) return null;
 
   const [year, month, day] = dueDate.split('-').map(Number);
   const [hour, minute] = dueTime.split(':').map(Number);
@@ -603,19 +606,6 @@ export async function syncNativeAlarms(
         lastError = 'YadetoStatus plugin unavailable';
       }
 
-      // LocalNotifications is a fallback only. Scheduling both native paths
-      // for one item can make the user hear/see the same alarm twice.
-      if (!scheduled) {
-        try {
-          await nativeSchedule(alarmId + 100_000, title, body, new Date(triggerMs));
-          scheduled = true;
-          lastMethod = 'LocalNotifications';
-        } catch (err) {
-          allHealthy = false;
-          lastError = err instanceof Error ? err.message : String(err);
-          console.warn('[SmartCalendar] LocalNotifications fallback failed for', item.id, err);
-        }
-      }
       if (scheduled) nextIds.add(alarmId);
     }
   }

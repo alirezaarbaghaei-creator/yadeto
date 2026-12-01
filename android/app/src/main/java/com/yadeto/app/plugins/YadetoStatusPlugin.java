@@ -55,8 +55,15 @@ public class YadetoStatusPlugin extends Plugin {
         int alarmId = call.getInt("alarmId", 1001);
         String title = call.getString("title", "آلارم یادتو");
         String body = call.getString("body", "زمان برنامه شما رسید");
-        Double triggerDouble = call.getDouble("triggerAtMs");
-        long triggerAtMs = triggerDouble != null ? triggerDouble.longValue() : 0L;
+        long triggerAtMs = 0L;
+        Object rawTrigger = call.getData().opt("triggerAtMs");
+        if (rawTrigger instanceof Number) {
+            triggerAtMs = ((Number) rawTrigger).longValue();
+        } else if (rawTrigger != null) {
+            try {
+                triggerAtMs = Long.parseLong(String.valueOf(rawTrigger));
+            } catch (Exception ignored) {}
+        }
         String soundId = call.getString("soundId", "classic");
         boolean vibrate = Boolean.TRUE.equals(call.getBoolean("vibrate", true));
         String itemId = call.getString("itemId", "");

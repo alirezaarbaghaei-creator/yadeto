@@ -62,7 +62,13 @@ public class YadetoAlarmService extends Service {
                 startForeground(notifId, notification);
             }
         } catch (Exception e) {
-            Log.e(TAG, "startForeground failed", e);
+            Log.e(TAG, "startForeground failed, posting notification directly", e);
+            try {
+                android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.notify(notifId, notification);
+                }
+            } catch (Exception ignored) {}
         }
 
         acquireWakeLock();
