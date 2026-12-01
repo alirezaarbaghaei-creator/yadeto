@@ -34,50 +34,66 @@ public final class YadetoAlarmSoundPlayer {
     private YadetoAlarmSoundPlayer() {}
 
     public static synchronized void start(Context context, boolean vibrate) {
+        String soundId = context.getSharedPreferences(YadetoStatusHelper.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(YadetoStatusHelper.KEY_ALARM_SOUND, "classic");
+        start(context, soundId, vibrate);
+    }
+
+    public static synchronized void start(Context context, String soundId, boolean vibrate) {
         stop(context);
+
+        if (soundId == null || soundId.trim().isEmpty()) {
+            soundId = context.getSharedPreferences(YadetoStatusHelper.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(YadetoStatusHelper.KEY_ALARM_SOUND, "classic");
+        }
+        final String resolvedSound = soundId != null ? soundId.trim() : "classic";
 
         requestAlarmAudioFocus(context);
         int usage = ensureAudibleAlarmVolume(context);
 
-        boolean startedPlayer = false;
-        AssetFileDescriptor afd = null;
-        try {
-            MediaPlayer mp = new MediaPlayer();
-            mp.setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(usage)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build());
-            afd = context.getResources().openRawResourceFd(R.raw.yadeto_alarm);
-            if (afd != null) {
-                mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
-            } else {
-                Uri uri = Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.yadeto_alarm);
-                mp.setDataSource(context.getApplicationContext(), uri);
+        if ("chime".equals(resolvedSound) || "digital".equals(resolvedSound) || "marimba".equals(resolvedSound)) {
+            startSynthesizedAlarm(usage, resolvedSound);
+        } else {
+            boolean startedPlayer = false;
+            AssetFileDescriptor afd = null;
+            try {
+                MediaPlayer mp = new MediaPlayer();
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(usage)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
+                afd = context.getResources().openRawResourceFd(R.raw.yadeto_alarm);
+                if (afd != null) {
+                    mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                } else {
+                    Uri uri = Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.yadeto_alarm);
+                    mp.setDataSource(context.getApplicationContext(), uri);
+                }
+                mp.setLooping(true);
+                mp.setVolume(1.0f, 1.0f);
+                mp.setOnErrorListener((player, what, extra) -> {
+                    Log.w(TAG, "MediaPlayer async error what=" + what + " extra=" + extra);
+                    startSynthesizedAlarm(usage, "classic");
+                    return true;
+                });
+                mp.prepare();
+                mp.start();
+                activePlayer = mp;
+                startedPlayer = true;
+                Log.i(TAG, "MediaPlayer started with R.raw.yadeto_alarm soundId=" + resolvedSound + " usage=" + usage);
+            } catch (Exception e) {
+                Log.w(TAG, "MediaPlayer failed, falling back to AudioTrack", e);
+            } finally {
+                if (afd != null) {
+                    try {
+                        afd.close();
+                    } catch (Exception ignored) {}
+                }
             }
-            mp.setLooping(true);
-            mp.setVolume(1.0f, 1.0f);
-            mp.setOnErrorListener((player, what, extra) -> {
-                Log.w(TAG, "MediaPlayer async error what=" + what + " extra=" + extra);
-                startSynthesizedAlarm(usage);
-                return true;
-            });
-            mp.prepare();
-            mp.start();
-            activePlayer = mp;
-            startedPlayer = true;
-            Log.i(TAG, "MediaPlayer started with R.raw.yadeto_alarm usage=" + usage);
-        } catch (Exception e) {
-            Log.w(TAG, "MediaPlayer failed, falling back to AudioTrack", e);
-        } finally {
-            if (afd != null) {
-                try {
-                    afd.close();
-                } catch (Exception ignored) {}
-            }
-        }
 
-        if (!startedPlayer) {
-            startSynthesizedAlarm(usage);
+            if (!startedPlayer) {
+                startSynthesizedAlarm(usage, "classic");
+            }
         }
 
         if (vibrate) {
@@ -189,17 +205,71 @@ public final class YadetoAlarmSoundPlayer {
         } catch (Exception ignored) {}
     }
 
-    private static void startSynthesizedAlarm(int usage) {
+    private static short[] buildTonePattern(String soundId, int sampleRate) {
+        if ("chime".equals(soundId)) {
+            // Gentle ascending chord arpeggio (C5 - E5 - G5 - C6), ~1.4s loop
+            double[] freqs = { 523.25, 659.25, 783.99, 1046.50 };
+            int noteSamples = (int) (sampleRate * 0.25);
+            int tailSamples = (int) (sampleRate * 0.40);
+            short[] buf = new short[freqs.length * noteSamples + tailSamples];
+            for (int n = 0; n < freqs.length; n++) {
+                int offset = n * noteSamples;
+                for (int i = 0; i < noteSamples; i++) {
+                    double env = Math.sin(Math.PI * i / noteSamples);
+                    double val = Math.sin(2.0 * Math.PI * i * freqs[n] / sampleRate) * 0.8
+                        + Math.sin(4.0 * Math.PI * i * freqs[n] / sampleRate) * 0.2;
+                    buf[offset + i] = (short) (val * env * 19000);
+                }
+            }
+            return buf;
+        }
+        if ("digital".equals(soundId)) {
+            // Crisp triple digital watch beeps, ~1.0s loop
+            int total = sampleRate;
+            short[] buf = new short[total];
+            int beepLen = (int) (sampleRate * 0.08);
+            int step = (int) (sampleRate * 0.15);
+            for (int b = 0; b < 3; b++) {
+                int start = b * step;
+                for (int i = 0; i < beepLen && (start + i) < total; i++) {
+                    double sq = Math.sin(2.0 * Math.PI * i * 1760.0 / sampleRate) >= 0 ? 1.0 : -1.0;
+                    buf[start + i] = (short) (sq * 16000);
+                }
+            }
+            return buf;
+        }
+        if ("marimba".equals(soundId)) {
+            // Warm wooden marimba arpeggio (A4 - C#5 - E5 - C#5), ~1.2s loop
+            double[] freqs = { 440.0, 554.37, 659.25, 554.37 };
+            int noteSamples = (int) (sampleRate * 0.22);
+            int tailSamples = (int) (sampleRate * 0.32);
+            short[] buf = new short[freqs.length * noteSamples + tailSamples];
+            for (int n = 0; n < freqs.length; n++) {
+                int offset = n * noteSamples;
+                for (int i = 0; i < noteSamples; i++) {
+                    double t = (double) i / sampleRate;
+                    double env = Math.exp(-t * 14.0) * Math.min(1.0, i / 120.0);
+                    double val = Math.sin(2.0 * Math.PI * i * freqs[n] / sampleRate);
+                    buf[offset + i] = (short) (val * env * 22000);
+                }
+            }
+            return buf;
+        }
+        // Classic two-tone alarm pulse
+        int samplesPerHalfSec = sampleRate / 2;
+        short[] buf = new short[samplesPerHalfSec];
+        for (int i = 0; i < samplesPerHalfSec; i++) {
+            double freq = (i < samplesPerHalfSec / 2) ? 880.0 : 660.0;
+            buf[i] = (short) (Math.sin(2.0 * Math.PI * i * freq / sampleRate) * 20000);
+        }
+        return buf;
+    }
+
+    private static void startSynthesizedAlarm(int usage, String soundId) {
         playingTone = true;
         toneThread = new Thread(() -> {
             int sampleRate = 22050;
-            int samplesPerHalfSec = sampleRate / 2;
-            short[] buffer = new short[samplesPerHalfSec];
-            for (int i = 0; i < samplesPerHalfSec; i++) {
-                double freq = (i < samplesPerHalfSec / 2) ? 880.0 : 660.0;
-                double angle = 2.0 * Math.PI * i * freq / sampleRate;
-                buffer[i] = (short) (Math.sin(angle) * 20000);
-            }
+            short[] buffer = buildTonePattern(soundId, sampleRate);
 
             AudioTrack track = null;
             try {
@@ -220,7 +290,7 @@ public final class YadetoAlarmSoundPlayer {
                 track.play();
                 while (playingTone) {
                     track.write(buffer, 0, buffer.length);
-                    Thread.sleep(250);
+                    Thread.sleep(200);
                 }
             } catch (Exception ignored) {
             } finally {

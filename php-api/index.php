@@ -1166,7 +1166,7 @@ try {
     // ─── Plan Purchase via Zarinpal ───────────────────────────
     if ($act === 'plan_request') {
         $planId = (string)($b['plan_id'] ?? '');
-        $planPrices = ['basic' => 599000, 'pro' => 1599000];
+        $planPrices = ['basic' => 299000, 'pro' => 599000];
         if (!isset($planPrices[$planId])) json_error('طرح نامعتبر', 400);
         $monthlyPrice = $planPrices[$planId];
         $durationMonths = (int)($b['duration_months'] ?? 1);
@@ -1500,7 +1500,7 @@ try {
     if ($act === 'admin_subs_list') {
         $stmt = db()->query("SELECT u.id, u.phone, u.full_name, u.plan_type, u.ai_assistant_usage_this_month, u.template_usage_this_month, u.usage_cycle_start, u.plan_expires_at FROM YADETO_users u ORDER BY u.created_at DESC LIMIT 50");
         $rows = $stmt->fetchAll();
-        $planLimits = ['free' => [10, 15], 'basic' => [100, 200], 'pro' => [500, 1000]];
+        $planLimits = ['free' => [15, 50], 'basic' => [150, 300], 'pro' => [400, 1000]];
         $enriched = [];
         foreach ($rows as $r) {
             $planId = $r['plan_type'] ?? 'free';

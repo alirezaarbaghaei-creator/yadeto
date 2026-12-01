@@ -72,7 +72,7 @@ public class YadetoAlarmService extends Service {
         }
 
         acquireWakeLock();
-        YadetoAlarmSoundPlayer.start(this, vibrate);
+        YadetoAlarmSoundPlayer.start(this, soundId, vibrate);
 
         return START_NOT_STICKY;
     }

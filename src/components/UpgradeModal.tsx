@@ -92,10 +92,10 @@ export function UpgradeModal() {
                     </p>
                     <div className="mt-2 space-y-1">
                       <p className="text-xs text-slate-600">
-                        {plan.aiAssistantLimit.toLocaleString('fa-IR')} دستیار هوشمند
+                        {plan.aiAssistantLimit.toLocaleString('fa-IR')} پیام دستیار در ماه
                       </p>
                       <p className="text-xs text-slate-600">
-                        {plan.templateLimit.toLocaleString('fa-IR')} ثبت خودکار در روز
+                        {plan.templateLimit.toLocaleString('fa-IR')} ثبت خودکار در ماه
                       </p>
                     </div>
                     <div className="flex items-center gap-1 mt-3 text-sm font-semibold text-primary-600 group-hover:gap-2 transition-all">

@@ -48,7 +48,7 @@ public final class YadetoStatusHelper {
 
     private static final String TAG = "YadetoStatusHelper";
     private static final String CHANNEL_ID = "yadeto_daily_status";
-    private static final String ALARM_CHANNEL_ID = "yadeto_alarm_insistent_v5";
+    private static final String ALARM_CHANNEL_ID = "yadeto_alarm_custom_v6";
     private static final int NOTIFICATION_ID = 90210;
     private static final int DAILY_ALARM_ID = 90211;
 
@@ -361,7 +361,6 @@ public final class YadetoStatusHelper {
         String kind
     ) {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        Uri alarmUri = Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.yadeto_alarm);
 
         if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
@@ -370,15 +369,9 @@ public final class YadetoStatusHelper {
                 NotificationManager.IMPORTANCE_HIGH
             );
             ch.setDescription("هشدار و زنگ یادآوری کارها و رویدادها");
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-            ch.setSound(alarmUri, attrs);
-            ch.enableVibration(vibrate);
-            if (vibrate) {
-                ch.setVibrationPattern(new long[] { 0, 500, 350, 500, 350 });
-            }
+            // Sound is played by YadetoAlarmSoundPlayer according to user's selected soundId
+            ch.setSound(null, null);
+            ch.enableVibration(false);
             ch.setBypassDnd(true);
             ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(ch);
@@ -425,9 +418,9 @@ public final class YadetoStatusHelper {
         String safeBody = (body != null && !body.trim().isEmpty()) ? body : "زمان برنامه شما فرا رسیده است";
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, ALARM_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setLargeIcon(BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher))
-            .setColor(0xFF4F46E5)
+            .setSmallIcon(R.drawable.ic_stat_yadeto)
+            .setLargeIcon(BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher_foreground))
+            .setColor(0xFF0EA5E9)
             .setContentTitle(safeTitle)
             .setContentText(safeBody)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
@@ -436,7 +429,7 @@ public final class YadetoStatusHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setSound(alarmUri)
+            .setSound(null)
             .setContentIntent(openPending)
             .setDeleteIntent(stopPending);
 

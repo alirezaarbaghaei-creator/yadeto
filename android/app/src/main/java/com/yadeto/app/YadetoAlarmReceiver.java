@@ -69,7 +69,7 @@ public class YadetoAlarmReceiver extends BroadcastReceiver {
         }
 
         if (!fgsStarted) {
-            YadetoAlarmSoundPlayer.start(context, vibrate);
+            YadetoAlarmSoundPlayer.start(context, soundId, vibrate);
             Notification notif = YadetoStatusHelper.buildAlarmNotification(
                 context, alarmId, notifId, title, body, soundId, vibrate, itemId, kind
             );

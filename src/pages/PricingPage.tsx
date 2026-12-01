@@ -299,15 +299,15 @@ function PlanCard({
 
 function FeatureComparison({ currentPlan }: { currentPlan: PlanId }) {
   const features = [
-    { label: 'پیام دستیار هوشمند', plans: { free: '۱۰ در روز', basic: '۱۰۰ در روز', pro: '۵۰۰ در روز' } },
-    { label: 'ثبت کار و رویداد', plans: { free: '۱۵ در روز', basic: 'نامحدود', pro: 'نامحدود' } },
+    { label: 'پیام دستیار هوشمند', plans: { free: '۱۵ در ماه', basic: '۱۵۰ در ماه', pro: '۴۰۰ در ماه' } },
+    { label: 'ثبت خودکار و قالب آماده', plans: { free: '۵۰ در ماه', basic: '۳۰۰ در ماه', pro: '۱٬۰۰۰ در ماه' } },
+    { label: 'ثبت دستی کار و رویداد + زنگ', plans: { free: 'نامحدود', basic: 'نامحدود', pro: 'نامحدود' } },
     { label: 'تقویم جلالی/میلادی/قمری + مناسبت‌ها', plans: { free: true, basic: true, pro: true } },
     { label: 'کارها و رویدادهای تکرارشونده', plans: { free: true, basic: true, pro: true } },
-    { label: 'خلاصه روز و گزارش هفتگی', plans: { free: true, basic: true, pro: true } },
-    { label: 'جستجوی وب توسط دستیار', plans: { free: false, basic: true, pro: true } },
     { label: 'هشدار تداخل زمانی', plans: { free: false, basic: true, pro: true } },
-    { label: 'پیشنهاد زمان مسافرت', plans: { free: false, basic: true, pro: true } },
     { label: 'همگام‌سازی بین دستگاه‌ها', plans: { free: false, basic: true, pro: true } },
+    { label: 'جستجوی وب زنده توسط دستیار', plans: { free: false, basic: false, pro: true } },
+    { label: 'پیشنهاد زمان مسافرت', plans: { free: false, basic: false, pro: true } },
     { label: 'پشتیبانی', plans: { free: false, basic: 'ایمیل', pro: 'اولویت‌دار' } },
     { label: 'دستیار با اولویت پردازش', plans: { free: false, basic: false, pro: true } },
   ];

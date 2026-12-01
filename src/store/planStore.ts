@@ -114,24 +114,24 @@ export const usePlanStore = create<PlanState>((set, get) => ({
 
   canUseAiAssistant: () => {
     const { planType, aiAssistantUsage, subscription } = get();
-    const limit = subscription?.ai_assistant_limit ?? PLAN_MAP[planType]?.aiAssistantLimit ?? 3;
+    const limit = subscription?.ai_assistant_limit ?? PLAN_MAP[planType]?.aiAssistantLimit ?? 15;
     return aiAssistantUsage < limit;
   },
 
   canUseTemplate: () => {
     const { planType, templateUsage, subscription } = get();
-    const limit = subscription?.template_limit ?? PLAN_MAP[planType]?.templateLimit ?? 10;
+    const limit = subscription?.template_limit ?? PLAN_MAP[planType]?.templateLimit ?? 50;
     return templateUsage < limit;
   },
 
   getAiAssistantLimit: () => {
     const { planType, subscription } = get();
-    return subscription?.ai_assistant_limit ?? PLAN_MAP[planType]?.aiAssistantLimit ?? 3;
+    return subscription?.ai_assistant_limit ?? PLAN_MAP[planType]?.aiAssistantLimit ?? 15;
   },
 
   getTemplateLimit: () => {
     const { planType, subscription } = get();
-    return subscription?.template_limit ?? PLAN_MAP[planType]?.templateLimit ?? 10;
+    return subscription?.template_limit ?? PLAN_MAP[planType]?.templateLimit ?? 50;
   },
 
   openUpgradeModal: (reason: string) => set({ showUpgradeModal: true, upgradeReason: reason }),
