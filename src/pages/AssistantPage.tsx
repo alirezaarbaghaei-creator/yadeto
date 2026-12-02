@@ -1159,6 +1159,18 @@ export function AssistantPage() {
   }, [consumePendingAiPrompt, pushMessage, processUserInput]);
 
   const silenceTimerRef = useRef<number | null>(null);
+  const nativeSpeechCleanupRef = useRef<(() => void) | null>(null);
+  const inputRef = useRef(input);
+  useEffect(() => {
+    inputRef.current = input;
+  }, [input]);
+
+  useEffect(() => {
+    return () => {
+      nativeSpeechCleanupRef.current?.();
+      nativeSpeechCleanupRef.current = null;
+    };
+  }, []);
 
   const toggleListening = useCallback(async () => {
     setVoiceError(null);
@@ -1166,6 +1178,11 @@ export function AssistantPage() {
       if (silenceTimerRef.current) {
         window.clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
+      }
+      if (nativeSpeechCleanupRef.current) {
+        void getYadetoStatusPlugin()?.stopSpeechListening?.().catch(() => {});
+        nativeSpeechCleanupRef.current();
+        nativeSpeechCleanupRef.current = null;
       }
       recognitionRef.current?.stop();
       setIsListening(false);
@@ -1186,26 +1203,65 @@ export function AssistantPage() {
         }
       }
     } catch {
-      /* continue to web speech check */
+      /* continue to speech check */
     }
 
-    // On native Android APK, use Android's built-in Persian speech recognizer
-    // because Android WebView usually does not support window.SpeechRecognition.
+    const baseText = inputRef.current.trim();
+    const joinWithBase = (spoken: string) => {
+      const clean = spoken.trim();
+      if (!clean) return baseText;
+      return baseText ? `${baseText} ${clean}` : clean;
+    };
+
+    // On native Android APK, use in-app SpeechRecognizer (no Google popup dialog).
+    // Recognized text streams directly into the chat input and stops on pause without auto-sending.
     const statusPlugin = getYadetoStatusPlugin();
-    if (statusPlugin?.recognizeSpeech) {
-      setIsListening(true);
+    if (statusPlugin?.startSpeechListening && statusPlugin?.addListener) {
       try {
-        const res = await statusPlugin.recognizeSpeech();
-        const spokenText = (res?.text ?? '').trim();
-        if (spokenText && !thinking) {
-          setInput('');
-          pushMessage({ role: 'user', content: spokenText });
-          void processUserInput(spokenText);
-        }
+        const handles: { remove: () => Promise<void> }[] = [];
+        const cleanup = () => {
+          for (const h of handles) {
+            void h.remove().catch(() => {});
+          }
+          handles.length = 0;
+        };
+        nativeSpeechCleanupRef.current = cleanup;
+
+        handles.push(
+          await statusPlugin.addListener('speechPartial', (data) => {
+            if (data?.text) setInput(joinWithBase(data.text));
+          }),
+        );
+        handles.push(
+          await statusPlugin.addListener('speechResult', (data) => {
+            if (data?.text) setInput(joinWithBase(data.text));
+          }),
+        );
+        handles.push(
+          await statusPlugin.addListener('speechError', (data) => {
+            // 6 = no speech timeout, 7 = no match — close mic quietly without alarming error
+            if (data?.code !== 6 && data?.code !== 7) {
+              setVoiceError('خطا در دریافت صدا. دوباره تلاش کنید.');
+            }
+          }),
+        );
+        handles.push(
+          await statusPlugin.addListener('speechEnd', () => {
+            setIsListening(false);
+            cleanup();
+            if (nativeSpeechCleanupRef.current === cleanup) {
+              nativeSpeechCleanupRef.current = null;
+            }
+          }),
+        );
+
+        await statusPlugin.startSpeechListening();
+        setIsListening(true);
       } catch {
-        setVoiceError('تشخیص گفتار فارسی روی این دستگاه در دسترس نیست یا لغو شد.');
-      } finally {
+        nativeSpeechCleanupRef.current?.();
+        nativeSpeechCleanupRef.current = null;
         setIsListening(false);
+        setVoiceError('سرویس تشخیص گفتار فارسی روی این دستگاه در دسترس نیست.');
       }
       return;
     }
@@ -1246,7 +1302,7 @@ export function AssistantPage() {
         }
       }
       latestCombined = (finalTranscript + interim).trim();
-      setInput(latestCombined);
+      setInput(joinWithBase(latestCombined));
       if (latestCombined) {
         resetSilenceTimer();
       }
@@ -1271,11 +1327,9 @@ export function AssistantPage() {
         silenceTimerRef.current = null;
       }
       setIsListening(false);
-      const textToSend = (finalTranscript || latestCombined).trim();
-      if (textToSend && !thinking) {
-        setInput('');
-        pushMessage({ role: 'user', content: textToSend });
-        void processUserInput(textToSend);
+      const spokenText = (finalTranscript || latestCombined).trim();
+      if (spokenText) {
+        setInput(joinWithBase(spokenText));
       }
     };
 
@@ -1287,7 +1341,7 @@ export function AssistantPage() {
       setIsListening(false);
       setVoiceError('امکان شروع ضبط صدا وجود ندارد.');
     }
-  }, [isListening, thinking, pushMessage, processUserInput]);
+  }, [isListening]);
 
   useEffect(() => {
     if (consumePendingAiVoice()) {

@@ -1,6 +1,5 @@
 package com.yadeto.app.plugins;
 
-import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.NotificationManager;
 import android.content.Context;
@@ -8,11 +7,13 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 
-import androidx.activity.result.ActivityResult;
 import androidx.core.app.NotificationManagerCompat;
 
 import com.getcapacitor.JSArray;
@@ -20,7 +21,6 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
-import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.yadeto.app.YadetoAlarmActionReceiver;
 import com.yadeto.app.YadetoAlarmService;
@@ -33,6 +33,19 @@ import java.util.ArrayList;
 
 @CapacitorPlugin(name = "YadetoStatus")
 public class YadetoStatusPlugin extends Plugin {
+
+    private SpeechRecognizer speechRecognizer;
+
+    @Override
+    protected void handleOnDestroy() {
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.destroy();
+            } catch (Exception ignored) {}
+            speechRecognizer = null;
+        }
+        super.handleOnDestroy();
+    }
 
     @PluginMethod
     public void updateStatus(PluginCall call) {
@@ -259,31 +272,104 @@ public class YadetoStatusPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void recognizeSpeech(PluginCall call) {
-        try {
+    public void startSpeechListening(PluginCall call) {
+        if (getActivity() == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            Context ctx = getContext();
+            if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+                call.reject("سرویس تشخیص گفتار روی این دستگاه در دسترس نیست");
+                return;
+            }
+            if (speechRecognizer != null) {
+                try {
+                    speechRecognizer.destroy();
+                } catch (Exception ignored) {}
+                speechRecognizer = null;
+            }
+
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(ctx);
+            speechRecognizer.setRecognitionListener(new RecognitionListener() {
+                @Override
+                public void onReadyForSpeech(Bundle params) {}
+
+                @Override
+                public void onBeginningOfSpeech() {}
+
+                @Override
+                public void onRmsChanged(float rmsdB) {}
+
+                @Override
+                public void onBufferReceived(byte[] buffer) {}
+
+                @Override
+                public void onEndOfSpeech() {}
+
+                @Override
+                public void onError(int error) {
+                    JSObject errObj = new JSObject();
+                    errObj.put("code", error);
+                    notifyListeners("speechError", errObj);
+                    notifyListeners("speechEnd", new JSObject());
+                }
+
+                @Override
+                public void onResults(Bundle results) {
+                    ArrayList<String> matches = results != null
+                        ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        : null;
+                    String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
+                    JSObject resObj = new JSObject();
+                    resObj.put("text", text != null ? text.trim() : "");
+                    notifyListeners("speechResult", resObj);
+                    notifyListeners("speechEnd", new JSObject());
+                }
+
+                @Override
+                public void onPartialResults(Bundle partialResults) {
+                    ArrayList<String> matches = partialResults != null
+                        ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        : null;
+                    String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
+                    if (text != null && !text.trim().isEmpty()) {
+                        JSObject pObj = new JSObject();
+                        pObj.put("text", text.trim());
+                        notifyListeners("speechPartial", pObj);
+                    }
+                }
+
+                @Override
+                public void onEvent(int eventType, Bundle params) {}
+            });
+
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR");
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "fa-IR");
             intent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true);
-            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "به فارسی صحبت کنید...");
-            startActivityForResult(call, intent, "handleSpeechResult");
-        } catch (Exception e) {
-            call.reject("سرویس تشخیص گفتار روی این دستگاه در دسترس نیست", e);
-        }
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+
+            speechRecognizer.startListening(intent);
+            call.resolve();
+        });
     }
 
-    @ActivityCallback
-    private void handleSpeechResult(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        JSObject ret = new JSObject();
-        if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
-            ArrayList<String> matches = result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
-            ret.put("text", text != null ? text.trim() : "");
+    @PluginMethod
+    public void stopSpeechListening(PluginCall call) {
+        if (getActivity() != null) {
+            getActivity().runOnUiThread(() -> {
+                if (speechRecognizer != null) {
+                    try {
+                        speechRecognizer.stopListening();
+                    } catch (Exception ignored) {}
+                }
+                call.resolve();
+            });
         } else {
-            ret.put("text", "");
+            call.resolve();
         }
-        call.resolve(ret);
     }
 }
