@@ -80,8 +80,15 @@ export async function otpVerify(
   code: string,
   fullName?: string,
   password?: string,
+  giftCode?: string,
 ): Promise<{ token: string; user: AppUser; is_new_user: boolean }> {
-  const data = await apiCall('otp_verify', { phone, code, full_name: fullName, password });
+  const data = await apiCall('otp_verify', {
+    phone,
+    code,
+    full_name: fullName,
+    password,
+    ...(giftCode ? { gift_code: giftCode.trim().toUpperCase() } : {}),
+  });
   setToken(data.session.access_token);
   return {
     token: data.session.access_token,
@@ -291,6 +298,42 @@ export async function adminUserAddCoins(id: string, amount: number): Promise<voi
 
 export async function adminUserSetPlan(id: string, planId: string): Promise<void> {
   await apiCall('admin_user_set_plan', { id, plan_id: planId });
+}
+
+export interface GiftCodeRow {
+  id: string;
+  code: string;
+  plan_id: 'basic' | 'pro';
+  duration_days: number;
+  max_uses: number;
+  used_count: number;
+  active: boolean;
+  note: string;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export async function adminGiftCodesList(): Promise<GiftCodeRow[]> {
+  return apiCall('admin_gift_codes_list').then((d) => d.data ?? []);
+}
+
+export async function adminGiftCodeCreate(p: {
+  code?: string;
+  plan_id?: 'basic' | 'pro';
+  duration_days?: number;
+  max_uses?: number;
+  note?: string;
+}): Promise<GiftCodeRow | null> {
+  const d = await apiCall('admin_gift_code_create', p);
+  return d.data ?? null;
+}
+
+export async function adminGiftCodeToggle(id: string, active: boolean): Promise<void> {
+  await apiCall('admin_gift_code_toggle', { id, active });
+}
+
+export async function adminGiftCodeDelete(id: string): Promise<void> {
+  await apiCall('admin_gift_code_delete', { id });
 }
 
 // ─── Zarinpal Payments ─────────────────────────────────────────

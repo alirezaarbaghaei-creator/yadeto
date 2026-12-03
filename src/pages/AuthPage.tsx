@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Sparkles, Phone, Loader2, AlertCircle, KeyRound, ArrowRight, Lock, Eye, EyeOff, User, FileText, X } from 'lucide-react';
+import { Sparkles, Phone, Loader2, AlertCircle, KeyRound, ArrowRight, Lock, Eye, EyeOff, User, FileText, X, Gift } from 'lucide-react';
 import * as api from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 import { ensureSmsAutofillPlugin, getSmsAutofillPluginSync } from '@/services/smsAutofillPlugin';
@@ -23,6 +23,7 @@ export function AuthPage({ assistantOnly = false, onAuthed }: AuthPageProps) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
+  const [giftCode, setGiftCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [timer, setTimer] = useState(0);
@@ -141,7 +142,7 @@ export function AuthPage({ assistantOnly = false, onAuthed }: AuthPageProps) {
     }
     setLoading(true);
     try {
-      const res = await api.otpVerify(phone, code, fullName, password);
+      const res = await api.otpVerify(phone, code, fullName, password, giftCode.trim() || undefined);
       setSession(res.token, res.user);
       onAuthed?.();
     } catch (err) {
@@ -336,6 +337,23 @@ export function AuthPage({ assistantOnly = false, onAuthed }: AuthPageProps) {
                         {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">کد هدیه (اختیاری)</label>
+                    <div className="relative">
+                      <Gift className="absolute right-4 top-1/2 -translate-y-1/2 h-4 w-4 text-accent-500" />
+                      <input
+                        type="text"
+                        value={giftCode}
+                        onChange={(e) => setGiftCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))}
+                        placeholder="مثال: YADETO-7DAYS"
+                        dir="ltr"
+                        className="w-full rounded-xl border border-slate-200 bg-white py-3 pr-11 pl-4 text-sm font-mono uppercase tracking-wider text-slate-900 placeholder:text-slate-400 focus-ring text-left"
+                      />
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      در صورت داشتن کد هدیه، طرح پایه برای ۷ روز به‌صورت آزمایشی فعال می‌شود.
+                    </p>
                   </div>
                   {error && <ErrorBox text={error} />}
                   <label className="flex items-start gap-2.5 cursor-pointer select-none">

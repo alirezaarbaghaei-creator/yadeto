@@ -244,6 +244,29 @@ function init_tables(): void {
             INDEX idx_plan_orders_authority (authority(50)),
             INDEX idx_plan_orders_purchase_token (purchase_token(100))
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+        "CREATE TABLE IF NOT EXISTS YADETO_gift_codes (
+            id CHAR(36) PRIMARY KEY,
+            code VARCHAR(64) UNIQUE NOT NULL,
+            plan_id VARCHAR(20) NOT NULL DEFAULT 'basic',
+            duration_days INT NOT NULL DEFAULT 7,
+            max_uses INT NOT NULL DEFAULT 1,
+            used_count INT NOT NULL DEFAULT 0,
+            active TINYINT(1) NOT NULL DEFAULT 1,
+            note TEXT DEFAULT '',
+            expires_at DATETIME NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+        "CREATE TABLE IF NOT EXISTS YADETO_gift_redemptions (
+            id CHAR(36) PRIMARY KEY,
+            gift_code_id CHAR(36) NOT NULL,
+            user_id CHAR(36) NOT NULL,
+            code VARCHAR(64) NOT NULL,
+            redeemed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_gift_user (gift_code_id, user_id),
+            INDEX idx_gift_redemptions_user (user_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     ];
 
     foreach ($ddl as $sql) {
@@ -360,6 +383,19 @@ function get_session_user(): ?array {
     $stmt->execute([$sess['user_id']]);
     $user = $stmt->fetch();
     if (!$user) return null;
+
+    // Auto-downgrade expired paid/trial plans back to free
+    $planType = $user['plan_type'] ?? 'free';
+    $planExpires = $user['plan_expires_at'] ?? null;
+    if ($planType !== 'free' && $planExpires && strtotime($planExpires) < time()) {
+        db()->prepare("UPDATE YADETO_users SET plan_type = 'free', plan_expires_at = NULL, ai_assistant_usage_this_month = 0, template_usage_this_month = 0, usage_cycle_start = ? WHERE id = ?")
+            ->execute([now_iso(), $user['id']]);
+        $user['plan_type'] = 'free';
+        $user['plan_expires_at'] = null;
+        $user['ai_assistant_usage_this_month'] = 0;
+        $user['template_usage_this_month'] = 0;
+    }
+
     return [
         'id' => $user['id'],
         'phone' => $user['phone'],
@@ -815,27 +851,75 @@ try {
         $code = (string)($b['code'] ?? '');
         $fullName = (string)($b['full_name'] ?? '');
         $password = (string)($b['password'] ?? '');
+        $giftCodeRaw = strtoupper(trim((string)($b['gift_code'] ?? '')));
         if (!preg_match('/^09\d{9}$/', $phone)) json_error('شماره موبایل نامعتبر', 400);
         $stmt = db()->prepare("SELECT id, used, expires_at FROM YADETO_otp_codes WHERE phone = ? AND code = ? AND used = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1");
         $stmt->execute([$phone, $code, now_iso()]);
         $otp = $stmt->fetch();
         if (!$otp) json_error('کد تایید اشتباه یا منقضی شده', 400);
-        db()->prepare("UPDATE YADETO_otp_codes SET used = 1 WHERE id = ?")->execute([$otp['id']]);
 
-        $stmt = db()->prepare("SELECT id, phone, full_name, is_admin, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month FROM YADETO_users WHERE phone = ? LIMIT 1");
+        $stmt = db()->prepare("SELECT id, phone, full_name, is_admin, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month, plan_expires_at FROM YADETO_users WHERE phone = ? LIMIT 1");
         $stmt->execute([$phone]);
         $user = $stmt->fetch();
         $isNewUser = false;
+
         if (!$user) {
             if (!trim($fullName)) json_error('نام و نام خانوادگی الزامی است', 400);
             if (strlen($password) < 4) json_error('رمز عبور باید حداقل ۴ کاراکتر باشد', 400);
+
+            $gift = null;
+            if ($giftCodeRaw !== '') {
+                $gStmt = db()->prepare("SELECT * FROM YADETO_gift_codes WHERE code = ? LIMIT 1");
+                $gStmt->execute([$giftCodeRaw]);
+                $gift = $gStmt->fetch();
+                if (!$gift || !(bool)$gift['active']) {
+                    json_error('کد هدیه واردشده نامعتبر یا غیرفعال است', 400);
+                }
+                if (!empty($gift['expires_at']) && strtotime($gift['expires_at']) < time()) {
+                    json_error('مهلت استفاده از این کد هدیه به پایان رسیده است', 400);
+                }
+                if ((int)$gift['used_count'] >= (int)$gift['max_uses']) {
+                    json_error('ظرفیت استفاده از این کد هدیه تکمیل شده است', 400);
+                }
+            }
+
+            // Mark OTP as used only after registration inputs & optional gift code pass validation
+            db()->prepare("UPDATE YADETO_otp_codes SET used = 1 WHERE id = ?")->execute([$otp['id']]);
+
             $isNewUser = true;
             $newId = gen_uuid();
             $hash = hash_password($password);
-            db()->prepare("INSERT INTO YADETO_users (id, phone, full_name, password_hash, is_admin, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month, usage_cycle_start) VALUES (?, ?, ?, ?, 0, 10, 'free', 0, 0, ?)")
-                ->execute([$newId, $phone, $fullName, $hash, now_iso()]);
-            $user = ['id' => $newId, 'phone' => $phone, 'full_name' => $fullName, 'is_admin' => 0, 'coins' => 10, 'plan_type' => 'free', 'ai_assistant_usage_this_month' => 0, 'template_usage_this_month' => 0];
+            $initialPlan = 'free';
+            $planExpiresAt = null;
+            if ($gift) {
+                $initialPlan = $gift['plan_id'] ?: 'basic';
+                $days = max(1, (int)($gift['duration_days'] ?? 7));
+                $planExpiresAt = date('Y-m-d H:i:s', strtotime("+{$days} days"));
+            }
+
+            $now = now_iso();
+            db()->prepare("INSERT INTO YADETO_users (id, phone, full_name, password_hash, is_admin, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month, usage_cycle_start, plan_expires_at) VALUES (?, ?, ?, ?, 0, 10, ?, 0, 0, ?, ?)")
+                ->execute([$newId, $phone, $fullName, $hash, $initialPlan, $now, $planExpiresAt]);
+
+            if ($gift) {
+                db()->prepare("UPDATE YADETO_gift_codes SET used_count = used_count + 1 WHERE id = ?")->execute([$gift['id']]);
+                db()->prepare("INSERT INTO YADETO_gift_redemptions (id, gift_code_id, user_id, code, redeemed_at) VALUES (?, ?, ?, ?, ?)")
+                    ->execute([gen_uuid(), $gift['id'], $newId, $gift['code'], $now]);
+            }
+
+            $user = [
+                'id' => $newId,
+                'phone' => $phone,
+                'full_name' => $fullName,
+                'is_admin' => 0,
+                'coins' => 10,
+                'plan_type' => $initialPlan,
+                'ai_assistant_usage_this_month' => 0,
+                'template_usage_this_month' => 0,
+                'plan_expires_at' => $planExpiresAt,
+            ];
         } else {
+            db()->prepare("UPDATE YADETO_otp_codes SET used = 1 WHERE id = ?")->execute([$otp['id']]);
             if ($fullName && !$user['full_name']) {
                 db()->prepare("UPDATE YADETO_users SET full_name = ? WHERE id = ?")->execute([$fullName, $user['id']]);
                 $user['full_name'] = $fullName;
@@ -854,6 +938,7 @@ try {
                     'plan_type' => $user['plan_type'] ?? 'free',
                     'ai_assistant_usage_this_month' => (int)($user['ai_assistant_usage_this_month'] ?? 0),
                     'template_usage_this_month' => (int)($user['template_usage_this_month'] ?? 0),
+                    'plan_expires_at' => $user['plan_expires_at'] ?? null,
                 ],
             ],
             'is_new_user' => $isNewUser,
@@ -1542,6 +1627,75 @@ try {
             ];
         }
         json_out(['data' => $enriched]);
+    }
+
+    // ─── Admin: Gift Codes (7-day Basic trial) ────────────────
+    if ($act === 'admin_gift_codes_list') {
+        $stmt = db()->query("SELECT * FROM YADETO_gift_codes ORDER BY created_at DESC LIMIT 100");
+        $rows = $stmt->fetchAll();
+        foreach ($rows as &$r) {
+            $r['duration_days'] = (int)$r['duration_days'];
+            $r['max_uses'] = (int)$r['max_uses'];
+            $r['used_count'] = (int)$r['used_count'];
+            $r['active'] = (bool)$r['active'];
+        }
+        json_out(['data' => $rows]);
+    }
+    if ($act === 'admin_gift_code_create') {
+        $rawCode = strtoupper(trim((string)($b['code'] ?? '')));
+        if ($rawCode === '') {
+            $rawCode = 'YADETO-' . strtoupper(substr(bin2hex(random_bytes(3)), 0, 6));
+        }
+        if (!preg_match('/^[A-Z0-9_-]{3,40}$/', $rawCode)) {
+            json_error('کد هدیه باید شامل حروف انگلیسی، عدد یا خط تیره باشد (۳ تا ۴۰ کاراکتر)', 400);
+        }
+        $planId = (string)($b['plan_id'] ?? 'basic');
+        if (!in_array($planId, ['basic', 'pro'], true)) $planId = 'basic';
+        $durationDays = max(1, min(365, (int)($b['duration_days'] ?? 7)));
+        $maxUses = max(1, min(100000, (int)($b['max_uses'] ?? 1)));
+        $note = trim((string)($b['note'] ?? ''));
+        $expiresAt = !empty($b['expires_at']) ? date('Y-m-d H:i:s', strtotime((string)$b['expires_at'])) : null;
+
+        $exists = db()->prepare("SELECT id FROM YADETO_gift_codes WHERE code = ? LIMIT 1");
+        $exists->execute([$rawCode]);
+        if ($exists->fetch()) {
+            json_error('این کد هدیه قبلاً ثبت شده است', 400);
+        }
+
+        $id = gen_uuid();
+        $now = now_iso();
+        db()->prepare("INSERT INTO YADETO_gift_codes (id, code, plan_id, duration_days, max_uses, used_count, active, note, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)")
+            ->execute([$id, $rawCode, $planId, $durationDays, $maxUses, $note, $expiresAt, $now]);
+
+        json_out([
+            'success' => true,
+            'data' => [
+                'id' => $id,
+                'code' => $rawCode,
+                'plan_id' => $planId,
+                'duration_days' => $durationDays,
+                'max_uses' => $maxUses,
+                'used_count' => 0,
+                'active' => true,
+                'note' => $note,
+                'expires_at' => $expiresAt,
+                'created_at' => $now,
+            ],
+        ]);
+    }
+    if ($act === 'admin_gift_code_toggle') {
+        $id = (string)($b['id'] ?? '');
+        if (!$id) json_error('شناسه کد هدیه نامعتبر است', 400);
+        $active = !empty($b['active']) ? 1 : 0;
+        db()->prepare("UPDATE YADETO_gift_codes SET active = ? WHERE id = ?")->execute([$active, $id]);
+        json_out(['success' => true, 'active' => (bool)$active]);
+    }
+    if ($act === 'admin_gift_code_delete') {
+        $id = (string)($b['id'] ?? '');
+        if (!$id) json_error('شناسه کد هدیه نامعتبر است', 400);
+        db()->prepare("DELETE FROM YADETO_gift_redemptions WHERE gift_code_id = ?")->execute([$id]);
+        db()->prepare("DELETE FROM YADETO_gift_codes WHERE id = ?")->execute([$id]);
+        json_out(['success' => true]);
     }
 
     json_error('Unknown action', 404);

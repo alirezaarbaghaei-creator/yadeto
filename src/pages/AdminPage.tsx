@@ -10,10 +10,10 @@ import * as api from '@/lib/api';
 import { getStoredApiUrl, setApiUrl } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 import { PLANS, formatToman, type PlanId } from '@/data/plans';
-import type { AdminUserRow, AdminSettings, AdminStats } from '@/lib/api';
+import type { AdminUserRow, AdminSettings, AdminStats, GiftCodeRow } from '@/lib/api';
 import { exportToExcel } from '@/lib/excelExport';
 
-type Tab = 'stats' | 'users' | 'subs' | 'sms' | 'ai' | 'payments' | 'transactions' | 'database';
+type Tab = 'stats' | 'users' | 'subs' | 'gifts' | 'sms' | 'ai' | 'payments' | 'transactions' | 'database';
 
 export function AdminPage() {
   const [tab, setTab] = useState<Tab>('stats');
@@ -61,6 +61,7 @@ export function AdminPage() {
     { id: 'stats', label: 'آمار', icon: BarChart3 },
     { id: 'users', label: 'کاربران', icon: Users },
     { id: 'subs', label: 'اشتراک‌ها', icon: Crown },
+    { id: 'gifts', label: 'کد هدیه', icon: Gift },
     { id: 'transactions', label: 'پرداخت‌ها', icon: Receipt },
     { id: 'sms', label: 'پنل پیامک', icon: MessageSquare },
     { id: 'ai', label: 'هوش مصنوعی', icon: Cpu },
@@ -134,6 +135,7 @@ export function AdminPage() {
           {tab === 'stats' && <StatsTab stats={stats} />}
           {tab === 'users' && <UsersTab users={users} onReload={loadUsers} />}
           {tab === 'subs' && <SubsTab />}
+          {tab === 'gifts' && <GiftCodesTab />}
           {tab === 'transactions' && <TransactionsTab />}
           {tab === 'sms' && settings && <SmsTab settings={settings} onSave={loadSettings} />}
           {tab === 'ai' && settings && <AiTab settings={settings} onSave={loadSettings} />}
@@ -665,6 +667,270 @@ function SubsTab() {
           </table>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Gift Codes Tab ────────────────────────────────────────────
+function GiftCodesTab() {
+  const [codes, setCodes] = useState<GiftCodeRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [codeInput, setCodeInput] = useState('');
+  const [maxUses, setMaxUses] = useState('1');
+  const [durationDays, setDurationDays] = useState('7');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [toast, setToast] = useState('');
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3000);
+  };
+
+  const loadCodes = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await api.adminGiftCodesList();
+      setCodes(list);
+    } catch {
+      setCodes([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCodes();
+  }, [loadCodes]);
+
+  const generateRandomCode = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let suffix = '';
+    for (let i = 0; i < 6; i++) {
+      suffix += chars[Math.floor(Math.random() * chars.length)];
+    }
+    setCodeInput(`YADETO-${suffix}`);
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setCreating(true);
+    try {
+      const created = await api.adminGiftCodeCreate({
+        code: codeInput.trim().toUpperCase() || undefined,
+        plan_id: 'basic',
+        duration_days: Math.max(1, Number(durationDays) || 7),
+        max_uses: Math.max(1, Number(maxUses) || 1),
+        note: note.trim(),
+      });
+      if (created) {
+        setCodes((prev) => [created, ...prev]);
+        setCodeInput('');
+        setNote('');
+        setMaxUses('1');
+        setDurationDays('7');
+        showToast(`کد هدیه ${created.code} ایجاد شد`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ایجاد کد هدیه');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleToggle = async (item: GiftCodeRow) => {
+    try {
+      await api.adminGiftCodeToggle(item.id, !item.active);
+      setCodes((prev) => prev.map((c) => (c.id === item.id ? { ...c, active: !item.active } : c)));
+      showToast(!item.active ? 'کد هدیه فعال شد' : 'کد هدیه غیرفعال شد');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا');
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!confirm('آیا از حذف این کد هدیه مطمئن هستید؟')) return;
+    try {
+      await api.adminGiftCodeDelete(id);
+      setCodes((prev) => prev.filter((c) => c.id !== id));
+      showToast('کد هدیه حذف شد');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا');
+    }
+  };
+
+  const handleCopy = (code: string) => {
+    void navigator.clipboard?.writeText(code);
+    showToast(`کد ${code} کپی شد`);
+  };
+
+  return (
+    <div className="space-y-5">
+      <SettingsCard title="ایجاد کد هدیه جدید (طرح پایه ۷ روزه آزمایشی)">
+        <form onSubmit={handleCreate} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">کد هدیه (خالی = خودکار)</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={codeInput}
+                  onChange={(e) => setCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))}
+                  placeholder="YADETO-7DAYS"
+                  dir="ltr"
+                  className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-mono uppercase text-slate-900 placeholder:text-slate-400 focus-ring text-left"
+                />
+                <button
+                  type="button"
+                  onClick={generateRandomCode}
+                  className="rounded-xl border border-primary-200 bg-primary-50 px-3 py-2 text-xs font-semibold text-primary-700 hover:bg-primary-100 transition-colors whitespace-nowrap"
+                >
+                  کد تصادفی
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">مدت آزمایشی (روز)</label>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={durationDays}
+                onChange={(e) => setDurationDays(e.target.value)}
+                dir="ltr"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus-ring text-left"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">سقف تعداد استفاده</label>
+              <input
+                type="number"
+                min={1}
+                max={100000}
+                value={maxUses}
+                onChange={(e) => setMaxUses(e.target.value)}
+                dir="ltr"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus-ring text-left"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
+            <div className="flex-1">
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">توضیح یا نام کمپین (اختیاری)</label>
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="مثلاً: کمپین تست ۷ روزه کاربران جدید"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus-ring"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={creating}
+              className="flex items-center justify-center gap-2 rounded-xl bg-primary-700 text-white px-5 py-2.5 text-sm font-semibold hover:bg-primary-800 transition-colors shadow-sm disabled:opacity-50"
+            >
+              {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Gift className="h-4 w-4" />}
+              ساخت کد هدیه
+            </button>
+          </div>
+
+          {error && <ErrorBox text={error} />}
+        </form>
+      </SettingsCard>
+
+      <div className="card-base rounded-2xl overflow-hidden">
+        {loading ? (
+          <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary-500" /></div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-slate-200/60 text-slate-500 text-xs">
+                  <th className="text-right font-medium px-4 py-3">کد هدیه</th>
+                  <th className="text-right font-medium px-4 py-3">طرح و مدت</th>
+                  <th className="text-right font-medium px-4 py-3">تعداد استفاده</th>
+                  <th className="text-right font-medium px-4 py-3">وضعیت</th>
+                  <th className="text-right font-medium px-4 py-3">توضیح</th>
+                  <th className="text-center font-medium px-4 py-3">عملیات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {codes.map((c) => {
+                  const exhausted = c.used_count >= c.max_uses;
+                  return (
+                    <tr key={c.id} className="border-b border-slate-100/60 hover:bg-slate-50/40">
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(c.code)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 hover:bg-primary-50 px-2.5 py-1 font-mono text-xs font-bold text-slate-800 hover:text-primary-700 transition-colors"
+                          dir="ltr"
+                          title="کپی کد"
+                        >
+                          {c.code}
+                        </button>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        طرح {c.plan_id === 'pro' ? 'حرفه‌ای' : 'پایه'} · {c.duration_days.toLocaleString('fa-IR')} روز
+                      </td>
+                      <td className="px-4 py-3 text-xs font-medium text-slate-600">
+                        {c.used_count.toLocaleString('fa-IR')} / {c.max_uses.toLocaleString('fa-IR')}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className={`text-xs font-medium px-2 py-1 rounded-lg ${
+                          !c.active ? 'bg-slate-100 text-slate-500' :
+                          exhausted ? 'bg-amber-50 text-amber-700' :
+                          'bg-emerald-50 text-emerald-700'
+                        }`}>
+                          {!c.active ? 'غیرفعال' : exhausted ? 'تکمیل ظرفیت' : 'فعال'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-500">{c.note || '—'}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggle(c)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                              c.active
+                                ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {c.active ? 'غیرفعال کردن' : 'فعال کردن'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(c.id)}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {codes.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="text-center text-slate-400 py-8 text-sm">
+                      هنوز کد هدیه‌ای ساخته نشده است
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {toast && <Toast text={toast} />}
     </div>
   );
 }
