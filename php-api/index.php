@@ -1066,6 +1066,7 @@ try {
 
     // ─── In-App Notifications: fetch unread for current user ─
     if ($act === 'notifications_fetch') {
+        $now = now_iso();
         $stmt = db()->prepare(
             "SELECT n.id, n.title, n.body, n.target_page, n.action_label, n.target_user_id, n.expires_at, n.created_at
              FROM YADETO_notifications n
@@ -1073,11 +1074,11 @@ try {
                ON r.notification_id = n.id AND r.user_id = ?
              WHERE r.id IS NULL
                AND (n.target_user_id IS NULL OR n.target_user_id = ?)
-               AND (n.expires_at IS NULL OR n.expires_at > NOW())
+               AND (n.expires_at IS NULL OR n.expires_at > ?)
              ORDER BY n.created_at DESC
              LIMIT 20"
         );
-        $stmt->execute([$uid, $uid]);
+        $stmt->execute([$uid, $uid, $now]);
         json_out($stmt->fetchAll());
     }
 
@@ -1086,10 +1087,10 @@ try {
         $nid = trim((string)($b['notification_id'] ?? ''));
         if (!$nid) json_error('شناسه اعلان نامعتبر است', 400);
         $stmt = db()->prepare(
-            "INSERT IGNORE INTO YADETO_notification_reads (id, notification_id, user_id)
-             VALUES (?, ?, ?)"
+            "INSERT IGNORE INTO YADETO_notification_reads (id, notification_id, user_id, read_at)
+             VALUES (?, ?, ?, ?)"
         );
-        $stmt->execute([uuid4(), $nid, $uid]);
+        $stmt->execute([gen_uuid(), $nid, $uid, now_iso()]);
         json_out(['success' => true]);
     }
 
@@ -1780,7 +1781,18 @@ try {
 
         $targetUserId = null;
         if ($targetPhone !== '') {
-            $norm = normalize_phone($targetPhone);
+            $norm = strtr($targetPhone, [
+                '۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4',
+                '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+                '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+                '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+            ]);
+            $norm = preg_replace('/\D+/', '', $norm);
+            if (strpos($norm, '98') === 0 && strlen($norm) === 12) {
+                $norm = '0' . substr($norm, 2);
+            } elseif (strpos($norm, '9') === 0 && strlen($norm) === 10) {
+                $norm = '0' . $norm;
+            }
             $uStmt = db()->prepare("SELECT id FROM YADETO_users WHERE phone = ? LIMIT 1");
             $uStmt->execute([$norm]);
             $uRow = $uStmt->fetch();
@@ -1788,11 +1800,12 @@ try {
             $targetUserId = $uRow['id'];
         }
 
-        $expiresAt = $expiresInDays !== null ? gmdate('Y-m-d H:i:s', time() + $expiresInDays * 86400) : null;
-        $id = uuid4();
+        $now = now_iso();
+        $expiresAt = $expiresInDays !== null ? date('Y-m-d H:i:s', time() + $expiresInDays * 86400) : null;
+        $id = gen_uuid();
         $stmt = db()->prepare(
-            "INSERT INTO YADETO_notifications (id, title, body, target_page, action_label, target_user_id, expires_at, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO YADETO_notifications (id, title, body, target_page, action_label, target_user_id, expires_at, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         );
         $stmt->execute([
             $id,
@@ -1803,6 +1816,7 @@ try {
             $targetUserId,
             $expiresAt,
             $uid,
+            $now,
         ]);
         json_out(['success' => true, 'id' => $id]);
     }
