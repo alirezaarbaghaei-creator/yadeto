@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -14,7 +15,15 @@ export function UpgradeModal() {
   const showUpgradeModal = usePlanStore((s) => s.showUpgradeModal);
   const upgradeReason = usePlanStore((s) => s.upgradeReason);
   const closeUpgradeModal = usePlanStore((s) => s.closeUpgradeModal);
+  const planPrices = usePlanStore((s) => s.planPrices);
+  const loadPlanPrices = usePlanStore((s) => s.loadPlanPrices);
   const setPage = useAppStore((s) => s.setPage);
+
+  useEffect(() => {
+    if (showUpgradeModal) {
+      void loadPlanPrices();
+    }
+  }, [showUpgradeModal, loadPlanPrices]);
 
   const recommendedPlans: PlanId[] = ['basic', 'pro'];
 
@@ -68,6 +77,7 @@ export function UpgradeModal() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
               {recommendedPlans.map((planId) => {
                 const plan = PLANS.find((p) => p.id === planId)!;
+                const price = planId === 'pro' ? planPrices.pro : planPrices.basic;
                 const Icon = planId === 'pro' ? Crown : Zap;
                 return (
                   <button
@@ -87,7 +97,7 @@ export function UpgradeModal() {
                     </div>
                     <p className="text-base font-bold text-slate-900 mb-1">{plan.name}</p>
                     <p className="text-2xl font-bold text-slate-900">
-                      {formatToman(plan.price)}
+                      {formatToman(price)}
                       <span className="text-sm font-normal text-slate-500 mr-1">تومان / ماه</span>
                     </p>
                     <div className="mt-2 space-y-1">

@@ -47,7 +47,10 @@ const BILLING_OPTIONS: BillingOption[] = [
 ];
 
 export function PlanCheckout({ planId, userId, onClose, onSuccess }: PlanCheckoutProps) {
-  const plan = PLANS.find((p) => p.id === planId)!;
+  const basePlan = PLANS.find((p) => p.id === planId)!;
+  const planPrices = usePlanStore((s) => s.planPrices);
+  const unitPrice = planId === 'pro' ? planPrices.pro : planPrices.basic;
+  const plan = { ...basePlan, price: unitPrice };
   const [state, setState] = useState<CheckoutState>('confirm');
   const [error, setError] = useState('');
   const [selectedMonths, setSelectedMonths] = useState(1);

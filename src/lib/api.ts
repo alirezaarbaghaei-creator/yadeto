@@ -254,6 +254,16 @@ export interface AdminSettings {
   bazaar_client_id: string;
   bazaar_client_secret: string;
   bazaar_refresh_token: string;
+  basic_price_toman?: number;
+  pro_price_toman?: number;
+}
+
+export async function plansPricingGetApi(): Promise<{ basic: number; pro: number }> {
+  const res = await apiCall('plans_pricing_get');
+  return {
+    basic: Number(res?.basic) > 0 ? Number(res.basic) : 299000,
+    pro: Number(res?.pro) > 0 ? Number(res.pro) : 599000,
+  };
 }
 
 export interface AdminStats {

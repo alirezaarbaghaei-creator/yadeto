@@ -9,6 +9,7 @@ import {
 import * as api from '@/lib/api';
 import { getStoredApiUrl, setApiUrl } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
+import { usePlanStore } from '@/store/planStore';
 import { PLANS, formatToman, type PlanId } from '@/data/plans';
 import type {
   AdminUserRow, AdminSettings, AdminStats, GiftCodeRow,
@@ -138,7 +139,7 @@ export function AdminPage() {
         <motion.div key={tab} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
           {tab === 'stats' && <StatsTab stats={stats} />}
           {tab === 'users' && <UsersTab users={users} onReload={loadUsers} />}
-          {tab === 'subs' && <SubsTab />}
+          {tab === 'subs' && <SubsTab settings={settings} onSaveSettings={loadSettings} />}
           {tab === 'gifts' && <GiftCodesTab />}
           {tab === 'notifications' && <NotificationsTab />}
           {tab === 'transactions' && <TransactionsTab />}
@@ -594,10 +595,28 @@ function SubEditModal({ user, onClose, onSaved }: { user: AdminUserRow; onClose:
   );
 }
 
-// ─── Subscriptions Tab ─────────────────────────────────────────
-function SubsTab() {
+// ─── Subscriptions & Plan Pricing Tab ──────────────────────────
+function SubsTab({
+  settings,
+  onSaveSettings,
+}: {
+  settings: AdminSettings | null;
+  onSaveSettings: () => Promise<void>;
+}) {
   const [subs, setSubs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [basicPrice, setBasicPrice] = useState(String(settings?.basic_price_toman ?? 299000));
+  const [proPrice, setProPrice] = useState(String(settings?.pro_price_toman ?? 599000));
+  const [savingPrices, setSavingPrices] = useState(false);
+  const [priceError, setPriceError] = useState('');
+  const [priceToast, setPriceToast] = useState('');
+
+  useEffect(() => {
+    if (settings) {
+      setBasicPrice(String(settings.basic_price_toman ?? 299000));
+      setProPrice(String(settings.pro_price_toman ?? 599000));
+    }
+  }, [settings]);
 
   useEffect(() => {
     (async () => {
@@ -610,14 +629,109 @@ function SubsTab() {
     })().catch(() => setLoading(false));
   }, []);
 
+  const handleSavePrices = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPriceError('');
+    const bp = Math.round(Number(basicPrice));
+    const pp = Math.round(Number(proPrice));
+    if (!Number.isFinite(bp) || bp < 1000 || !Number.isFinite(pp) || pp < 1000) {
+      setPriceError('قیمت هر طرح باید حداقل ۱٬۰۰۰ تومان باشد');
+      return;
+    }
+    setSavingPrices(true);
+    try {
+      await api.adminSettingsUpdate({
+        basic_price_toman: bp,
+        pro_price_toman: pp,
+      });
+      usePlanStore.getState().setPlanPrices({ basic: bp, pro: pp });
+      await onSaveSettings();
+      setPriceToast('قیمت طرح‌ها با موفقیت ذخیره شد');
+      setTimeout(() => setPriceToast(''), 3000);
+    } catch (err) {
+      setPriceError(err instanceof Error ? err.message : 'خطا در ذخیره قیمت‌ها');
+    } finally {
+      setSavingPrices(false);
+    }
+  };
+
   if (loading) {
     return <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary-500" /></div>;
   }
 
   const planIcons: Record<PlanId, typeof Gift> = { free: Gift, basic: Zap, pro: Crown };
+  const parsedBasic = Number(basicPrice) >= 1000 ? Number(basicPrice) : 299000;
+  const parsedPro = Number(proPrice) >= 1000 ? Number(proPrice) : 599000;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-5">
+      {/* Plan Pricing Editor */}
+      <div className="card-base rounded-2xl p-5 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <CreditCard className="h-5 w-5 text-primary-600" />
+            <h3 className="font-bold text-slate-800">مدیریت قیمت طرح‌ها (تومان - ماهانه)</h3>
+          </div>
+          <span className="text-xs text-slate-400">تخفیف دوره‌ای (۳ ماهه ۱۰٪، ۶ ماهه ۲۰٪) خودکار محاسبه می‌شود</span>
+        </div>
+
+        <form onSubmit={handleSavePrices} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <Zap className="h-4 w-4 text-cyan-600" />
+              قیمت ماهانه طرح پایه (تومان)
+            </label>
+            <input
+              type="number"
+              min={1000}
+              step={1000}
+              dir="ltr"
+              value={basicPrice}
+              onChange={(e) => setBasicPrice(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-primary-400 focus:outline-none"
+            />
+            <p className="text-[11px] text-slate-500">
+              ۳ ماهه: {formatToman(Math.round(parsedBasic * 3 * 0.9))} ت · ۶ ماهه: {formatToman(Math.round(parsedBasic * 6 * 0.8))} ت
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <Crown className="h-4 w-4 text-primary-600" />
+              قیمت ماهانه طرح حرفه‌ای (تومان)
+            </label>
+            <input
+              type="number"
+              min={1000}
+              step={1000}
+              dir="ltr"
+              value={proPrice}
+              onChange={(e) => setProPrice(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-primary-400 focus:outline-none"
+            />
+            <p className="text-[11px] text-slate-500">
+              ۳ ماهه: {formatToman(Math.round(parsedPro * 3 * 0.9))} ت · ۶ ماهه: {formatToman(Math.round(parsedPro * 6 * 0.8))} ت
+            </p>
+          </div>
+
+          <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-500">
+              قیمت پرداخت آنلاین زرین‌پال فوراً با این مبالغ بروزرسانی می‌شود. برای اندروید، قیمت‌های پنل کافه‌بازار را نیز متناسب با همین مبالغ تنظیم کنید.
+            </p>
+            <button
+              type="submit"
+              disabled={savingPrices}
+              className="inline-flex items-center gap-2 rounded-xl bg-primary-700 hover:bg-primary-800 disabled:opacity-50 text-white px-5 py-2.5 text-sm font-semibold transition-colors"
+            >
+              {savingPrices ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              ذخیره قیمت‌ها
+            </button>
+          </div>
+        </form>
+
+        {priceError && <ErrorBox text={priceError} />}
+      </div>
+
       <div className="card-base rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -672,6 +786,7 @@ function SubsTab() {
           </table>
         </div>
       </div>
+      {priceToast && <Toast text={priceToast} />}
     </div>
   );
 }

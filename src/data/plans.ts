@@ -41,7 +41,6 @@ export const PLANS: PricingPlan[] = [
       { label: 'همگام‌سازی ابری بین دستگاه‌ها', included: false },
       { label: 'هشدار تداخل زمانی و پیشنهاد جابه‌جایی', included: false },
       { label: 'جستجوی وب زنده توسط دستیار', included: false },
-      { label: 'پشتیبانی اختصاصی', included: false },
     ],
   },
   {
@@ -62,7 +61,6 @@ export const PLANS: PricingPlan[] = [
       { label: 'همگام‌سازی ابری بین دستگاه‌ها', included: true },
       { label: 'هشدار تداخل زمانی و پیشنهاد جابه‌جایی', included: true },
       { label: 'یادداشت‌های متصل به حافظه دستیار', included: true },
-      { label: 'پشتیبانی ایمیل', included: true },
       { label: 'جستجوی وب زنده توسط دستیار', included: false },
       { label: 'پردازش با اولویت', included: false },
     ],
@@ -85,9 +83,8 @@ export const PLANS: PricingPlan[] = [
       { label: 'ثبت دستی نامحدود کار و رویداد با زنگ و یادآوری', included: true },
       { label: 'همگام‌سازی نامحدود بین دستگاه‌ها', included: true },
       { label: 'جستجوی وب زنده توسط دستیار', included: true },
-      { label: 'هشدار تداخل زمانی و پیشنهاد بهترین زمان سفر', included: true },
+      { label: 'هشدار تداخل زمانی و پیشنهاد جابه‌جایی', included: true },
       { label: 'دستیار متنی با اولویت پردازش و حافظه هوشمند', included: true },
-      { label: 'پشتیبانی اولویت‌دار', included: true },
     ],
   },
 ];

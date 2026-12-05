@@ -1,7 +1,24 @@
 ﻿import { create } from 'zustand';
-import { getItem } from '@/lib/safeStorage';
-import { incrementAiUsageApi, incrementTemplateUsageApi, usageGetApi } from '@/lib/api';
+import { getItem, setItem } from '@/lib/safeStorage';
+import { incrementAiUsageApi, incrementTemplateUsageApi, plansPricingGetApi, usageGetApi } from '@/lib/api';
 import { PLAN_MAP, type PlanId } from '@/data/plans';
+
+const PLAN_PRICES_CACHE_KEY = 'YADETO_plan_prices';
+
+function readCachedPlanPrices(): { basic: number; pro: number } {
+  try {
+    const raw = getItem(PLAN_PRICES_CACHE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as { basic?: number; pro?: number };
+      if (Number(p?.basic) >= 1000 && Number(p?.pro) >= 1000) {
+        return { basic: Number(p.basic), pro: Number(p.pro) };
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { basic: PLAN_MAP.basic.price, pro: PLAN_MAP.pro.price };
+}
 
 export interface Subscription {
   id: string;
@@ -36,9 +53,13 @@ interface PlanState {
   templateUsage: number;
   expiresAt: string | null;
   loading: boolean;
+  planPrices: { basic: number; pro: number };
   showUpgradeModal: boolean;
   upgradeReason: string;
   loadPlan: (userId: string) => Promise<void>;
+  loadPlanPrices: () => Promise<void>;
+  setPlanPrices: (prices: { basic: number; pro: number }) => void;
+  getPlanPrice: (planId: PlanId) => number;
   incrementAiAssistant: (userId: string) => Promise<boolean>;
   incrementTemplate: (userId: string) => Promise<boolean>;
   canUseAiAssistant: () => boolean;
@@ -66,11 +87,37 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   templateUsage: 0,
   expiresAt: null,
   loading: false,
+  planPrices: readCachedPlanPrices(),
   showUpgradeModal: false,
   upgradeReason: '',
 
+  setPlanPrices: (prices) => {
+    const clean = {
+      basic: Number(prices.basic) >= 1000 ? Number(prices.basic) : PLAN_MAP.basic.price,
+      pro: Number(prices.pro) >= 1000 ? Number(prices.pro) : PLAN_MAP.pro.price,
+    };
+    setItem(PLAN_PRICES_CACHE_KEY, JSON.stringify(clean));
+    set({ planPrices: clean });
+  },
+
+  loadPlanPrices: async () => {
+    try {
+      const prices = await plansPricingGetApi();
+      get().setPlanPrices(prices);
+    } catch {
+      /* keep cached defaults */
+    }
+  },
+
+  getPlanPrice: (planId: PlanId) => {
+    if (planId === 'free') return 0;
+    const { planPrices } = get();
+    return planId === 'pro' ? planPrices.pro : planPrices.basic;
+  },
+
   loadPlan: async (userId: string) => {
     set({ loading: true });
+    void get().loadPlanPrices();
     try {
       const data = await usageGetApi();
       set({

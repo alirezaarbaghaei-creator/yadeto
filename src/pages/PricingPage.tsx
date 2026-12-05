@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
@@ -39,9 +39,15 @@ export function PricingPage() {
   const templateUsage = usePlanStore((s) => s.templateUsage);
   const getAiAssistantLimit = usePlanStore((s) => s.getAiAssistantLimit);
   const getTemplateLimit = usePlanStore((s) => s.getTemplateLimit);
+  const planPrices = usePlanStore((s) => s.planPrices);
+  const loadPlanPrices = usePlanStore((s) => s.loadPlanPrices);
   const [checkoutPlan, setCheckoutPlan] = useState<PlanId | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restoreMsg, setRestoreMsg] = useState('');
+
+  useEffect(() => {
+    void loadPlanPrices();
+  }, [loadPlanPrices]);
 
   const aiLimit = getAiAssistantLimit();
   const templateLimit = getTemplateLimit();
@@ -155,18 +161,22 @@ export function PricingPage() {
 
       {/* Plan cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {PLANS.map((plan, i) => (
-          <PlanCard
-            key={plan.id}
-            plan={plan}
-            index={i}
-            isCurrent={planType === plan.id}
-            onSelect={() => {
-              if (plan.id === 'free') return;
-              setCheckoutPlan(plan.id);
-            }}
-          />
-        ))}
+        {PLANS.map((plan, i) => {
+          const livePrice =
+            plan.id === 'free' ? 0 : plan.id === 'pro' ? planPrices.pro : planPrices.basic;
+          return (
+            <PlanCard
+              key={plan.id}
+              plan={{ ...plan, price: livePrice }}
+              index={i}
+              isCurrent={planType === plan.id}
+              onSelect={() => {
+                if (plan.id === 'free') return;
+                setCheckoutPlan(plan.id);
+              }}
+            />
+          );
+        })}
       </div>
 
       {/* Feature comparison table */}
@@ -307,8 +317,6 @@ function FeatureComparison({ currentPlan }: { currentPlan: PlanId }) {
     { label: 'هشدار تداخل زمانی', plans: { free: false, basic: true, pro: true } },
     { label: 'همگام‌سازی بین دستگاه‌ها', plans: { free: false, basic: true, pro: true } },
     { label: 'جستجوی وب زنده توسط دستیار', plans: { free: false, basic: false, pro: true } },
-    { label: 'پیشنهاد زمان مسافرت', plans: { free: false, basic: false, pro: true } },
-    { label: 'پشتیبانی', plans: { free: false, basic: 'ایمیل', pro: 'اولویت‌دار' } },
     { label: 'دستیار با اولویت پردازش', plans: { free: false, basic: false, pro: true } },
   ];
 

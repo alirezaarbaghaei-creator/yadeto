@@ -154,6 +154,8 @@ function init_tables(): void {
             bazaar_refresh_token TEXT DEFAULT '',
             bazaar_access_token TEXT DEFAULT '',
             bazaar_access_token_expires DATETIME NULL,
+            basic_price_toman INT NOT NULL DEFAULT 299000,
+            pro_price_toman INT NOT NULL DEFAULT 599000,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT single_row CHECK (id = 1)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
@@ -351,6 +353,8 @@ function init_tables(): void {
         'bazaar_refresh_token' => "ADD COLUMN bazaar_refresh_token TEXT DEFAULT ''",
         'bazaar_access_token' => "ADD COLUMN bazaar_access_token TEXT DEFAULT ''",
         'bazaar_access_token_expires' => "ADD COLUMN bazaar_access_token_expires DATETIME NULL",
+        'basic_price_toman' => "ADD COLUMN basic_price_toman INT NOT NULL DEFAULT 299000",
+        'pro_price_toman' => "ADD COLUMN pro_price_toman INT NOT NULL DEFAULT 599000",
     ];
     foreach ($bazaarSettingsCols as $col => $sql) {
         if (!in_array($col, $settingsCols)) {
@@ -394,6 +398,7 @@ function get_settings(): array {
         'zarinpal_merchant_id' => '', 'zarinpal_sandbox' => 1,
         'bazaar_client_id' => '', 'bazaar_client_secret' => '', 'bazaar_refresh_token' => '',
         'bazaar_access_token' => '', 'bazaar_access_token_expires' => null,
+        'basic_price_toman' => 299000, 'pro_price_toman' => 599000,
     ];
     return $cached;
 }
@@ -855,6 +860,15 @@ try {
         json_out(['success' => true, 'message' => 'pong']);
     }
 
+    // ─── Plans Pricing (public) ───────────────────────────────
+    if ($act === 'plans_pricing_get') {
+        $s = get_settings();
+        json_out([
+            'basic' => max(1000, (int)($s['basic_price_toman'] ?? 299000)),
+            'pro'   => max(1000, (int)($s['pro_price_toman'] ?? 599000)),
+        ]);
+    }
+
     // ─── OTP: Send ────────────────────────────────────────────
     if ($act === 'otp_send') {
         $phone = (string)($b['phone'] ?? '');
@@ -1309,7 +1323,11 @@ try {
     // ─── Plan Purchase via Zarinpal ───────────────────────────
     if ($act === 'plan_request') {
         $planId = (string)($b['plan_id'] ?? '');
-        $planPrices = ['basic' => 299000, 'pro' => 599000];
+        $s = get_settings();
+        $planPrices = [
+            'basic' => max(1000, (int)($s['basic_price_toman'] ?? 299000)),
+            'pro'   => max(1000, (int)($s['pro_price_toman'] ?? 599000)),
+        ];
         if (!isset($planPrices[$planId])) json_error('طرح نامعتبر', 400);
         $monthlyPrice = $planPrices[$planId];
         $durationMonths = (int)($b['duration_months'] ?? 1);
@@ -1317,7 +1335,6 @@ try {
         $discountRate = $durationMonths === 6 ? 0.20 : ($durationMonths === 3 ? 0.10 : 0);
         $baseTotal = $monthlyPrice * $durationMonths;
         $price = (int)round($baseTotal * (1 - $discountRate));
-        $s = get_settings();
         $merchantId = $s['zarinpal_merchant_id'] ?: '00000000-0000-0000-0000-000000000000';
         $sandbox = (bool)($s['zarinpal_sandbox'] ?? true);
         $callbackUrl = (string)($b['callback_url'] ?? '');
@@ -1629,7 +1646,10 @@ try {
         json_out(['data' => ['id' => $newId]]);
     }
     if ($act === 'admin_settings_get') {
-        json_out(['data' => get_settings()]);
+        $s = get_settings();
+        $s['basic_price_toman'] = max(1000, (int)($s['basic_price_toman'] ?? 299000));
+        $s['pro_price_toman'] = max(1000, (int)($s['pro_price_toman'] ?? 599000));
+        json_out(['data' => $s]);
     }
     if ($act === 'admin_settings_update') {
         $fields = []; $vals = [];
@@ -1637,6 +1657,18 @@ try {
             if (array_key_exists($f, $b)) { $fields[] = "$f = ?"; $vals[] = $b[$f]; }
         }
         if (array_key_exists('zarinpal_sandbox', $b)) { $fields[] = 'zarinpal_sandbox = ?'; $vals[] = $b['zarinpal_sandbox'] ? 1 : 0; }
+        if (array_key_exists('basic_price_toman', $b)) {
+            $bp = (int)$b['basic_price_toman'];
+            if ($bp < 1000) json_error('قیمت طرح پایه باید حداقل ۱٬۰۰۰ تومان باشد', 400);
+            $fields[] = 'basic_price_toman = ?';
+            $vals[] = $bp;
+        }
+        if (array_key_exists('pro_price_toman', $b)) {
+            $pp = (int)$b['pro_price_toman'];
+            if ($pp < 1000) json_error('قیمت طرح حرفه‌ای باید حداقل ۱٬۰۰۰ تومان باشد', 400);
+            $fields[] = 'pro_price_toman = ?';
+            $vals[] = $pp;
+        }
         $fields[] = 'updated_at = ?'; $vals[] = now_iso();
         $vals[] = 1;
         db()->prepare("UPDATE YADETO_settings SET " . implode(', ', $fields) . " WHERE id = ?")->execute($vals);
