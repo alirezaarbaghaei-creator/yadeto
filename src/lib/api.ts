@@ -79,6 +79,18 @@ export async function otpSend(phone: string): Promise<{ code?: string; message: 
   return { code: data.code, message: data.message ?? 'کد ارسال شد', is_existing_user: data.is_existing_user ?? false };
 }
 
+function parseBoolFlag(v: unknown): boolean {
+  return v === true || v === 1 || v === '1' || v === 'true';
+}
+
+function normalizeUser<T extends { is_admin?: unknown; coins?: unknown }>(u: T): T {
+  return {
+    ...u,
+    is_admin: parseBoolFlag(u.is_admin),
+    ...(u.coins !== undefined ? { coins: Number(u.coins) || 0 } : {}),
+  };
+}
+
 export async function otpVerify(
   phone: string,
   code: string,
@@ -96,7 +108,7 @@ export async function otpVerify(
   setToken(data.session.access_token);
   return {
     token: data.session.access_token,
-    user: data.session.user,
+    user: normalizeUser(data.session.user),
     is_new_user: data.is_new_user,
   };
 }
@@ -107,7 +119,7 @@ export async function passwordLogin(
 ): Promise<{ token: string; user: AppUser }> {
   const data = await apiCall('password_login', { phone, password });
   setToken(data.session.access_token);
-  return { token: data.session.access_token, user: data.session.user };
+  return { token: data.session.access_token, user: normalizeUser(data.session.user) };
 }
 
 export async function setPassword(password: string): Promise<void> {
@@ -116,13 +128,13 @@ export async function setPassword(password: string): Promise<void> {
 
 export async function updateAccount(fullName: string): Promise<AppUser | null> {
   const data = await apiCall('update_account', { full_name: fullName });
-  return data.user ?? null;
+  return data.user ? normalizeUser(data.user) : null;
 }
 
 export async function getMe(): Promise<AppUser | null> {
   try {
     const data = await apiCall('me');
-    return data.user;
+    return data.user ? normalizeUser(data.user) : null;
   } catch {
     return null;
   }
@@ -251,7 +263,9 @@ export interface AdminStats {
 }
 
 export async function adminUsersList(): Promise<AdminUserRow[]> {
-  return apiCall('admin_users_list').then((d) => d.data ?? []);
+  return apiCall('admin_users_list').then((d) =>
+    Array.isArray(d.data) ? d.data.map((u: AdminUserRow) => normalizeUser(u)) : [],
+  );
 }
 
 export async function adminUserCreate(p: {

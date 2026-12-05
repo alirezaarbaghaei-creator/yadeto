@@ -1556,7 +1556,13 @@ try {
 
     if ($act === 'admin_users_list') {
         $stmt = db()->query("SELECT id, phone, full_name, is_admin, coins, plan_type, created_at FROM YADETO_users ORDER BY created_at DESC");
-        json_out(['data' => $stmt->fetchAll()]);
+        $rows = $stmt->fetchAll();
+        foreach ($rows as &$r) {
+            $r['is_admin'] = (bool)(int)($r['is_admin'] ?? 0);
+            $r['coins'] = (int)($r['coins'] ?? 0);
+        }
+        unset($r);
+        json_out(['data' => $rows]);
     }
     if ($act === 'admin_user_set_coins') {
         $targetId = (string)($b['id'] ?? '');
@@ -1605,6 +1611,10 @@ try {
         $stmt = db()->prepare("SELECT id, phone, full_name, is_admin, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month, usage_cycle_start, created_at FROM YADETO_users WHERE id = ? LIMIT 1");
         $stmt->execute([$targetId]);
         $updated = $stmt->fetch();
+        if ($updated) {
+            $updated['is_admin'] = (bool)(int)($updated['is_admin'] ?? 0);
+            $updated['coins'] = (int)($updated['coins'] ?? 0);
+        }
         json_out(['success' => true, 'data' => $updated]);
     }
 
