@@ -962,6 +962,7 @@ function NotificationsTab() {
   const [body, setBody] = useState('');
   const [targetPage, setTargetPage] = useState<NotificationTargetPage>('home');
   const [actionLabel, setActionLabel] = useState('');
+  const [actionUrl, setActionUrl] = useState('');
   const [targetPhone, setTargetPhone] = useState('');
   const [expiresInDays, setExpiresInDays] = useState('7');
 
@@ -1001,14 +1002,16 @@ function NotificationsTab() {
         body: body.trim(),
         target_page: targetPage,
         action_label: actionLabel.trim() || null,
+        action_url: actionUrl.trim() || null,
         target_phone: targetPhone.trim() || null,
         expires_in_days: daysNum && daysNum > 0 ? daysNum : null,
       });
       setTitle('');
       setBody('');
       setActionLabel('');
+      setActionUrl('');
       setTargetPhone('');
-      showToast('اعلان داخلی با موفقیت ثبت و ارسال شد');
+      showToast('اعلان با موفقیت ثبت و ارسال شد');
       await loadList();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا در ارسال اعلان');
@@ -1033,10 +1036,10 @@ function NotificationsTab() {
       <div className="rounded-2xl border border-slate-200/70 bg-white/80 backdrop-blur-sm p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Bell className="h-5 w-5 text-primary-600" />
-          <h3 className="font-bold text-slate-800">ارسال اعلان داخلی (In-App)</h3>
+          <h3 className="font-bold text-slate-800">ارسال اعلان (نوار اعلان اندروید و داخل برنامه)</h3>
         </div>
         <p className="text-xs text-slate-500">
-          اعلان ارسالی به صورت بنر داخل برنامه برای کاربر نمایش داده می‌شود و با زدن دکمه اقدام، مستقیماً به بخش انتخاب‌شده ارجاع داده می‌شود.
+          اعلان برای کاربران اندروید در نوار اعلان گوشی و در وب/اپلیکیشن به صورت بنر نمایش داده می‌شود. اگر لینک اختصاصی وارد شود دکمه آن لینک را باز می‌کند، وگرنه کاربر به بخش انتخاب‌شده داخل برنامه هدایت می‌شود.
         </p>
 
         <form onSubmit={handleSend} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1052,7 +1055,7 @@ function NotificationsTab() {
           </div>
 
           <div>
-            <label className="text-xs font-medium text-slate-600 block mb-1">صفحه مقصد ارجاع</label>
+            <label className="text-xs font-medium text-slate-600 block mb-1">صفحه مقصد ارجاع (در صورت نبود لینک)</label>
             <select
               value={targetPage}
               onChange={(e) => setTargetPage(e.target.value as NotificationTargetPage)}
@@ -1072,12 +1075,24 @@ function NotificationsTab() {
               type="text"
               value={actionLabel}
               onChange={(e) => setActionLabel(e.target.value)}
-              placeholder="پیش‌فرض: رفتن به صفحه مقصد"
+              placeholder="مثلاً: مشاهده جزئیات"
               className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
             />
           </div>
 
-          <div className="sm:col-span-2 lg:col-span-2">
+          <div>
+            <label className="text-xs font-medium text-slate-600 block mb-1">لینک اختصاصی دکمه (اختیاری)</label>
+            <input
+              type="url"
+              dir="ltr"
+              value={actionUrl}
+              onChange={(e) => setActionUrl(e.target.value)}
+              placeholder="https://yadeto.site/..."
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
+            />
+          </div>
+
+          <div>
             <label className="text-xs font-medium text-slate-600 block mb-1">متن کامل اعلان *</label>
             <input
               type="text"
@@ -1160,13 +1175,22 @@ function NotificationsTab() {
                       <td className="px-4 py-3 max-w-xs">
                         <p className="font-bold text-slate-800 text-xs">{n.title}</p>
                         <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{n.body}</p>
-                        {n.action_label && (
-                          <span className="inline-block mt-1 rounded bg-primary-50 px-2 py-0.5 text-[11px] font-medium text-primary-700">
-                            دکمه: {n.action_label}
-                          </span>
-                        )}
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {n.action_label && (
+                            <span className="inline-block rounded bg-primary-50 px-2 py-0.5 text-[11px] font-medium text-primary-700">
+                              دکمه: {n.action_label}
+                            </span>
+                          )}
+                          {n.action_url && (
+                            <span dir="ltr" className="inline-block rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 max-w-[220px] truncate">
+                              {n.action_url}
+                            </span>
+                          )}
+                        </div>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-700">{pageLabel}</td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {n.action_url ? 'لینک اختصاصی' : pageLabel}
+                      </td>
                       <td className="px-4 py-3 text-xs text-slate-600" dir="ltr">
                         {n.target_phone ? n.target_phone : 'همه کاربران'}
                       </td>

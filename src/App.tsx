@@ -1,7 +1,8 @@
 ﻿import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Bell, ArrowLeft, X } from 'lucide-react';
+import { Bell, ArrowLeft, ExternalLink, X } from 'lucide-react';
 import { App as CapacitorApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { Sidebar, BottomNav } from '@/components/Navigation';
 import { MobileHeader } from '@/components/MobileHeader';
 import { Dashboard } from '@/pages/Dashboard';
@@ -29,7 +30,11 @@ import { initPushNotifications, cleanupPushNotifications } from '@/services/push
 import { IntroTour, INTRO_SEEN_KEY } from '@/components/IntroTour';
 import { getItem as getStoredItem, setItem as setStoredItem } from '@/lib/safeStorage';
 import { installDiagnostics } from '@/services/diagnostics';
+import { isNativeApp } from '@/lib/capacitor';
+import { getYadetoStatusPlugin } from '@/services/yadetoStatusPlugin';
 import {
+  getStoredApiUrl,
+  getStoredToken,
   notificationsFetchApi,
   notificationsMarkReadApi,
   type InAppNotification,
@@ -64,36 +69,98 @@ function AppShell() {
 
   const [inAppNotifs, setInAppNotifs] = useState<InAppNotification[]>([]);
 
+  const consumeNativeNotifRoute = useCallback(async () => {
+    if (!isNativeApp()) return;
+    try {
+      const plugin = getYadetoStatusPlugin();
+      const pending = await plugin?.consumePendingNotifRoute?.();
+      if (pending?.targetPage) {
+        setPage(pending.targetPage as Parameters<typeof setPage>[0]);
+      }
+      if (pending?.notifId) {
+        setInAppNotifs((prev) => prev.filter((n) => n.id !== pending.notifId));
+        void notificationsMarkReadApi(pending.notifId).catch(() => {});
+      }
+    } catch {
+      // Ignore on unsupported platforms
+    }
+  }, [setPage]);
+
   const fetchInAppNotifs = useCallback(async () => {
-    if (!useAuthStore.getState().session) return;
+    const authState = useAuthStore.getState();
+    if (!authState.session) return;
     try {
       const items = await notificationsFetchApi();
       setInAppNotifs(items);
+      if (isNativeApp() && items.length > 0) {
+        const plugin = getYadetoStatusPlugin();
+        if (plugin?.showAdminNotification) {
+          const uid = authState.user?.id ?? '';
+          for (const item of items) {
+            void plugin.showAdminNotification({
+              id: item.id,
+              title: item.title,
+              body: item.body,
+              targetPage: item.target_page || 'home',
+              actionLabel: item.action_label || undefined,
+              actionUrl: item.action_url || undefined,
+              userId: uid,
+            }).catch(() => {});
+          }
+        }
+      }
     } catch {
       // Offline or session expired: ignore silently
     }
   }, []);
 
   useEffect(() => {
+    if (isNativeApp()) {
+      const token = session?.access_token || getStoredToken() || '';
+      const uid = user?.id || '';
+      void getYadetoStatusPlugin()?.setAuthContext?.({
+        apiUrl: getStoredApiUrl(),
+        token: session && uid ? token : '',
+        userId: session && uid ? uid : '',
+      }).catch(() => {});
+    }
+
     if (!session || !user?.id) {
       setInAppNotifs([]);
       return;
     }
+
+    void consumeNativeNotifRoute();
     void fetchInAppNotifs();
     const timer = window.setInterval(() => {
       void fetchInAppNotifs();
-    }, 120_000);
+    }, 60_000);
     const onVis = () => {
       if (document.visibilityState === 'visible') {
+        void consumeNativeNotifRoute();
         void fetchInAppNotifs();
       }
     };
     document.addEventListener('visibilitychange', onVis);
+
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    if (isNativeApp()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          void consumeNativeNotifRoute();
+          void fetchInAppNotifs();
+        }
+      }).then((h) => {
+        appStateHandle = h;
+      }).catch(() => {});
+    }
+
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
+      void appStateHandle?.remove();
     };
-  }, [session, user?.id, fetchInAppNotifs]);
+  }, [session, user?.id, fetchInAppNotifs, consumeNativeNotifRoute]);
 
   const dismissNotif = useCallback(async (id: string) => {
     setInAppNotifs((prev) => prev.filter((n) => n.id !== id));
@@ -106,7 +173,18 @@ function AppShell() {
 
   const handleOpenNotifTarget = useCallback(async (n: InAppNotification) => {
     setInAppNotifs((prev) => prev.filter((item) => item.id !== n.id));
-    setPage(n.target_page || 'home');
+    if (n.action_url) {
+      const url = n.action_url.trim();
+      if (isNativeApp()) {
+        void Browser.open({ url }).catch(() => {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        });
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    } else {
+      setPage(n.target_page || 'home');
+    }
     try {
       await notificationsMarkReadApi(n.id);
     } catch {
@@ -516,9 +594,15 @@ function AppShell() {
                     >
                       <span>
                         {inAppNotifs[0].action_label ||
-                          `رفتن به ${PAGE_LABELS[inAppNotifs[0].target_page] ?? 'برنامه'}`}
+                          (inAppNotifs[0].action_url
+                            ? 'باز کردن لینک'
+                            : `رفتن به ${PAGE_LABELS[inAppNotifs[0].target_page] ?? 'برنامه'}`)}
                       </span>
-                      <ArrowLeft className="h-3.5 w-3.5" />
+                      {inAppNotifs[0].action_url ? (
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      ) : (
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                      )}
                     </button>
                     <button
                       type="button"

@@ -21,6 +21,10 @@ export function getStoredApiUrl(): string {
   return getItem(STORAGE_KEY) || DEFAULT_API_URL;
 }
 
+export function getStoredToken(): string | null {
+  return getItem('YADETO_token');
+}
+
 function getToken(): string | null {
   return getItem('YADETO_token');
 }
@@ -351,6 +355,7 @@ export interface InAppNotification {
   body: string;
   target_page: NotificationTargetPage;
   action_label: string | null;
+  action_url: string | null;
   target_user_id: string | null;
   expires_at: string | null;
   created_at: string;
@@ -380,6 +385,7 @@ export async function adminNotificationSend(input: {
   body: string;
   target_page: NotificationTargetPage;
   action_label?: string | null;
+  action_url?: string | null;
   target_phone?: string | null;
   expires_in_days?: number | null;
 }): Promise<{ success: boolean; id: string }> {

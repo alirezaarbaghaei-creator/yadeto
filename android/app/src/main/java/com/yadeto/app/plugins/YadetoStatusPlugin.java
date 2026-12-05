@@ -373,4 +373,51 @@ public class YadetoStatusPlugin extends Plugin {
             call.resolve();
         }
     }
+
+    @PluginMethod
+    public void setAuthContext(PluginCall call) {
+        String apiUrl = call.getString("apiUrl", "");
+        String token = call.getString("token", "");
+        String userId = call.getString("userId", "");
+        YadetoStatusHelper.saveAuthContext(getContext(), apiUrl, token, userId);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void showAdminNotification(PluginCall call) {
+        String id = call.getString("id", "");
+        String title = call.getString("title", "");
+        String body = call.getString("body", "");
+        String targetPage = call.getString("targetPage", "home");
+        String actionLabel = call.getString("actionLabel", "");
+        String actionUrl = call.getString("actionUrl", "");
+        String userId = call.getString("userId", "");
+        if (id != null && !id.isEmpty() && title != null && !title.isEmpty()) {
+            YadetoStatusHelper.showAdminNotification(
+                getContext(),
+                id,
+                title,
+                body != null ? body : "",
+                targetPage,
+                actionLabel,
+                actionUrl,
+                userId
+            );
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void consumePendingNotifRoute(PluginCall call) {
+        String[] pair = YadetoStatusHelper.consumePendingRoute(getContext());
+        JSObject ret = new JSObject();
+        if (pair != null) {
+            ret.put("targetPage", pair[0]);
+            ret.put("notifId", pair[1]);
+        } else {
+            ret.put("targetPage", "");
+            ret.put("notifId", "");
+        }
+        call.resolve(ret);
+    }
 }

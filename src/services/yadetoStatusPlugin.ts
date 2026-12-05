@@ -54,6 +54,17 @@ export interface YadetoStatusPluginApi {
   getAlarmDiagnostics: () => Promise<NativeAlarmDiagnostics>;
   startSpeechListening: () => Promise<void>;
   stopSpeechListening: () => Promise<void>;
+  setAuthContext: (opts: { apiUrl: string; token: string; userId: string }) => Promise<void>;
+  showAdminNotification: (opts: {
+    id: string;
+    title: string;
+    body: string;
+    targetPage: string;
+    actionLabel?: string;
+    actionUrl?: string;
+    userId?: string;
+  }) => Promise<void>;
+  consumePendingNotifRoute: () => Promise<{ targetPage?: string; notifId?: string }>;
   addListener: (
     eventName: 'speechPartial' | 'speechResult' | 'speechEnd' | 'speechError',
     listenerFunc: (data: { text?: string; code?: number }) => void,
@@ -85,6 +96,9 @@ export function getYadetoStatusPlugin(): YadetoStatusPluginApi | null {
       getAlarmDiagnostics: () => raw.getAlarmDiagnostics(),
       startSpeechListening: () => raw.startSpeechListening(),
       stopSpeechListening: () => raw.stopSpeechListening(),
+      setAuthContext: (opts) => raw.setAuthContext(opts),
+      showAdminNotification: (opts) => raw.showAdminNotification(opts),
+      consumePendingNotifRoute: () => raw.consumePendingNotifRoute(),
       addListener: (eventName, listenerFunc) => raw.addListener(eventName, listenerFunc),
     };
     return cachedPlugin;

@@ -19,14 +19,23 @@ import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 import android.widget.RemoteViews;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.graphics.drawable.IconCompat;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 public final class YadetoStatusHelper {
@@ -46,12 +55,22 @@ public final class YadetoStatusHelper {
     public static final String KEY_LAST_FIRED_EXPECTED = "lastFiredExpectedMs";
     public static final String KEY_LAST_FIRED_ACTUAL = "lastFiredActualMs";
     public static final String KEY_LAST_SCHED_METHOD = "lastSchedMethod";
+    public static final String KEY_API_URL = "apiUrl";
+    public static final String KEY_AUTH_TOKEN = "authToken";
+    public static final String KEY_AUTH_USER_ID = "authUserId";
+    public static final String KEY_SHOWN_ADMIN_NOTIFS = "shownAdminNotifsJson";
+    public static final String KEY_SHOWN_ADMIN_USER = "shownAdminNotifsUser";
+    public static final String KEY_PENDING_ROUTE_PAGE = "pendingNotifTargetPage";
+    public static final String KEY_PENDING_ROUTE_ID = "pendingNotifId";
 
     private static final String TAG = "YadetoStatusHelper";
     private static final String CHANNEL_ID = "yadeto_daily_status";
+    private static final String ADMIN_CHANNEL_ID = "yadeto_admin_announcements";
     private static final String ALARM_CHANNEL_ID = "yadeto_alarm_custom_v6";
     private static final int NOTIFICATION_ID = 90210;
     private static final int DAILY_ALARM_ID = 90211;
+    private static final int POLL_ALARM_ID = 90212;
+    private static final long POLL_INTERVAL_MS = 10L * 60L * 1000L;
 
     private static final String[] JALALI_MONTHS = {
         "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
@@ -658,5 +677,305 @@ public final class YadetoStatusHelper {
             am.cancel(pi);
             pi.cancel();
         }
+    }
+
+    // ─── Admin System Notifications & Background Polling ──────────
+
+    public static void saveAuthContext(Context context, String apiUrl, String token, String userId) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String prevUser = prefs.getString(KEY_AUTH_USER_ID, "");
+        SharedPreferences.Editor ed = prefs.edit();
+        if (apiUrl != null && !apiUrl.trim().isEmpty()) {
+            ed.putString(KEY_API_URL, apiUrl.trim());
+        }
+        ed.putString(KEY_AUTH_TOKEN, token != null ? token.trim() : "");
+        ed.putString(KEY_AUTH_USER_ID, userId != null ? userId.trim() : "");
+        if (userId != null && !userId.equals(prevUser)) {
+            ed.remove(KEY_SHOWN_ADMIN_NOTIFS);
+            ed.putString(KEY_SHOWN_ADMIN_USER, userId);
+        }
+        ed.apply();
+
+        if (token != null && !token.trim().isEmpty()) {
+            scheduleNotificationPolling(context);
+        }
+    }
+
+    public static void savePendingRoute(Context context, String targetPage, String notifId) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PENDING_ROUTE_PAGE, targetPage != null ? targetPage : "")
+            .putString(KEY_PENDING_ROUTE_ID, notifId != null ? notifId : "")
+            .apply();
+    }
+
+    public static String[] consumePendingRoute(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String page = prefs.getString(KEY_PENDING_ROUTE_PAGE, "");
+        String nid = prefs.getString(KEY_PENDING_ROUTE_ID, "");
+        if ((page == null || page.isEmpty()) && (nid == null || nid.isEmpty())) {
+            return null;
+        }
+        prefs.edit()
+            .remove(KEY_PENDING_ROUTE_PAGE)
+            .remove(KEY_PENDING_ROUTE_ID)
+            .apply();
+        return new String[] { page != null ? page : "", nid != null ? nid : "" };
+    }
+
+    public static int getAdminNotificationOsId(String notifId) {
+        if (notifId == null || notifId.isEmpty()) return 95000;
+        return 95000 + Math.abs(notifId.hashCode() % 100000);
+    }
+
+    private static synchronized boolean markShownIfNew(Context context, String notifId, String userId) {
+        if (notifId == null || notifId.trim().isEmpty()) return false;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String uid = userId != null ? userId : prefs.getString(KEY_AUTH_USER_ID, "");
+        String lastUid = prefs.getString(KEY_SHOWN_ADMIN_USER, "");
+        JSONArray arr;
+        if (!uid.equals(lastUid)) {
+            arr = new JSONArray();
+        } else {
+            try {
+                arr = new JSONArray(prefs.getString(KEY_SHOWN_ADMIN_NOTIFS, "[]"));
+            } catch (Exception e) {
+                arr = new JSONArray();
+            }
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            if (notifId.equals(arr.optString(i))) {
+                return false;
+            }
+        }
+        arr.put(notifId);
+        // Cap stored IDs to avoid unbounded growth
+        if (arr.length() > 100) {
+            JSONArray trimmed = new JSONArray();
+            for (int i = arr.length() - 100; i < arr.length(); i++) {
+                trimmed.put(arr.optString(i));
+            }
+            arr = trimmed;
+        }
+        prefs.edit()
+            .putString(KEY_SHOWN_ADMIN_NOTIFS, arr.toString())
+            .putString(KEY_SHOWN_ADMIN_USER, uid)
+            .apply();
+        return true;
+    }
+
+    private static String defaultLabelForPage(String targetPage) {
+        if ("calendar".equals(targetPage)) return "مشاهده تقویم";
+        if ("tasks".equals(targetPage)) return "مشاهده کارها";
+        if ("notes".equals(targetPage)) return "مشاهده یادداشت‌ها";
+        if ("assistant".equals(targetPage)) return "باز کردن دستیار هوشمند";
+        if ("pricing".equals(targetPage)) return "مشاهده اشتراک‌ها";
+        if ("account".equals(targetPage)) return "حساب کاربری";
+        return "باز کردن یادتو";
+    }
+
+    public static void showAdminNotification(
+        Context context,
+        String notifId,
+        String title,
+        String body,
+        String targetPage,
+        String actionLabel,
+        String actionUrl,
+        String userId
+    ) {
+        if (!markShownIfNew(context, notifId, userId)) {
+            return;
+        }
+
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(
+                ADMIN_CHANNEL_ID,
+                "اعلان‌ها و اطلاعیه‌های یادتو",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            ch.setDescription("اطلاعیه‌ها، پیام‌ها و پیشنهادهای ارسالی از مدیریت یادتو");
+            ch.enableVibration(true);
+            ch.setShowBadge(true);
+            nm.createNotificationChannel(ch);
+        }
+
+        String safeTargetPage = (targetPage != null && !targetPage.trim().isEmpty()) ? targetPage.trim() : "home";
+        String safeActionUrl = (actionUrl != null) ? actionUrl.trim() : "";
+
+        Intent tapIntent = new Intent(context, YadetoNotifOpenActivity.class);
+        tapIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        tapIntent.putExtra("yadeto_notif_id", notifId);
+        tapIntent.putExtra("yadeto_target_page", safeTargetPage);
+        if (!safeActionUrl.isEmpty()) {
+            tapIntent.putExtra("yadeto_action_url", safeActionUrl);
+        }
+
+        int osId = getAdminNotificationOsId(notifId);
+        PendingIntent contentPi = PendingIntent.getActivity(
+            context,
+            osId,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        String btnLabel = (actionLabel != null && !actionLabel.trim().isEmpty())
+            ? actionLabel.trim()
+            : (!safeActionUrl.isEmpty() ? "باز کردن لینک" : defaultLabelForPage(safeTargetPage));
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, ADMIN_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setColor(0xFF4F46E5)
+            .setContentTitle(title != null && !title.isEmpty() ? title : "یادتو")
+            .setContentText(body != null ? body : "")
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body != null ? body : ""))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentPi)
+            .addAction(0, btnLabel, contentPi);
+
+        try {
+            Bitmap largeIcon = BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher);
+            if (largeIcon != null) {
+                builder.setLargeIcon(largeIcon);
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            nm.notify(osId, builder.build());
+        } catch (SecurityException ignored) {
+            // POST_NOTIFICATIONS not granted yet on Android 13+
+        }
+    }
+
+    public static void scheduleNotificationPolling(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String token = prefs.getString(KEY_AUTH_TOKEN, "");
+        if (token == null || token.trim().isEmpty()) return;
+
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+
+        Intent intent = new Intent(context, YadetoBootReceiver.class);
+        intent.setAction(YadetoBootReceiver.ACTION_POLL_NOTIFICATIONS);
+        PendingIntent pi = PendingIntent.getBroadcast(
+            context,
+            POLL_ALARM_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        long triggerAt = SystemClock.elapsedRealtime() + POLL_INTERVAL_MS;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "scheduleNotificationPolling failed", e);
+        }
+    }
+
+    public static void pollAdminNotificationsSync(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String apiUrl = prefs.getString(KEY_API_URL, "https://app.yadeto.site/api/index.php");
+        String token = prefs.getString(KEY_AUTH_TOKEN, "");
+        String userId = prefs.getString(KEY_AUTH_USER_ID, "");
+        if (token == null || token.trim().isEmpty() || apiUrl == null || apiUrl.trim().isEmpty()) {
+            return;
+        }
+
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(apiUrl).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+
+            byte[] payload = "{\"action\":\"notifications_fetch\"}".getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+
+            if (conn.getResponseCode() != 200) {
+                return;
+            }
+            String resp = readStreamUtf8(conn.getInputStream());
+            if (!resp.trim().startsWith("[")) {
+                return;
+            }
+            JSONArray arr = new JSONArray(resp);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                String id = obj.optString("id", "");
+                String title = obj.optString("title", "");
+                String body = obj.optString("body", "");
+                if (id.isEmpty() || title.isEmpty()) continue;
+                String targetPage = obj.optString("target_page", "home");
+                String actionLabel = obj.isNull("action_label") ? "" : obj.optString("action_label", "");
+                String actionUrl = obj.isNull("action_url") ? "" : obj.optString("action_url", "");
+                showAdminNotification(context, id, title, body, targetPage, actionLabel, actionUrl, userId);
+            }
+        } catch (Exception e) {
+            Log.d(TAG, "pollAdminNotificationsSync skipped: " + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public static void markNotificationReadAsync(Context context, String notifId) {
+        if (notifId == null || notifId.trim().isEmpty()) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        final String apiUrl = prefs.getString(KEY_API_URL, "https://app.yadeto.site/api/index.php");
+        final String token = prefs.getString(KEY_AUTH_TOKEN, "");
+        if (token == null || token.trim().isEmpty() || apiUrl == null || apiUrl.trim().isEmpty()) {
+            return;
+        }
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                JSONObject body = new JSONObject();
+                body.put("action", "notifications_mark_read");
+                body.put("notification_id", notifId);
+
+                conn = (HttpURLConnection) new URL(apiUrl).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private static String readStreamUtf8(InputStream is) throws Exception {
+        if (is == null) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line);
+            }
+        }
+        return sb.toString();
     }
 }

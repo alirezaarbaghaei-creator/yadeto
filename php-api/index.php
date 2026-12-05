@@ -273,6 +273,7 @@ function init_tables(): void {
             body TEXT NOT NULL,
             target_page VARCHAR(32) NOT NULL DEFAULT 'home',
             action_label VARCHAR(64) DEFAULT NULL,
+            action_url VARCHAR(500) DEFAULT NULL,
             target_user_id CHAR(36) DEFAULT NULL,
             expires_at DATETIME DEFAULT NULL,
             created_by CHAR(36) DEFAULT NULL,
@@ -313,6 +314,12 @@ function init_tables(): void {
     $planCols = $pdo->query("SHOW COLUMNS FROM plan_orders")->fetchAll(PDO::FETCH_COLUMN);
     if (!in_array('duration_months', $planCols)) {
         $pdo->exec("ALTER TABLE plan_orders ADD COLUMN duration_months INT NOT NULL DEFAULT 1");
+    }
+
+    // Add action_url column to existing YADETO_notifications table if missing
+    $notifCols = $pdo->query("SHOW COLUMNS FROM YADETO_notifications")->fetchAll(PDO::FETCH_COLUMN);
+    if (!in_array('action_url', $notifCols)) {
+        $pdo->exec("ALTER TABLE YADETO_notifications ADD COLUMN action_url VARCHAR(500) DEFAULT NULL AFTER action_label");
     }
     // Add Bazaar payment columns to existing plan_orders table if missing
     $bazaarOrderCols = [
@@ -1068,7 +1075,7 @@ try {
     if ($act === 'notifications_fetch') {
         $now = now_iso();
         $stmt = db()->prepare(
-            "SELECT n.id, n.title, n.body, n.target_page, n.action_label, n.target_user_id, n.expires_at, n.created_at
+            "SELECT n.id, n.title, n.body, n.target_page, n.action_label, n.action_url, n.target_user_id, n.expires_at, n.created_at
              FROM YADETO_notifications n
              LEFT JOIN YADETO_notification_reads r
                ON r.notification_id = n.id AND r.user_id = ?
@@ -1752,7 +1759,7 @@ try {
     // ─── Admin: Custom In-App Notifications ───────────────────
     if ($act === 'admin_notifications_list') {
         $rows = db()->query(
-            "SELECT n.id, n.title, n.body, n.target_page, n.action_label, n.target_user_id, n.expires_at, n.created_at,
+            "SELECT n.id, n.title, n.body, n.target_page, n.action_label, n.action_url, n.target_user_id, n.expires_at, n.created_at,
                     u.phone AS target_phone,
                     (SELECT COUNT(*) FROM YADETO_notification_reads r WHERE r.notification_id = n.id) AS read_count
              FROM YADETO_notifications n
@@ -1768,6 +1775,7 @@ try {
         $body = trim((string)($b['body'] ?? ''));
         $targetPage = trim((string)($b['target_page'] ?? 'home'));
         $actionLabel = trim((string)($b['action_label'] ?? ''));
+        $actionUrl = trim((string)($b['action_url'] ?? ''));
         $targetPhone = trim((string)($b['target_phone'] ?? ''));
         $expiresInDays = isset($b['expires_in_days']) && $b['expires_in_days'] !== '' && $b['expires_in_days'] !== null
             ? max(1, min(365, (int)$b['expires_in_days']))
@@ -1777,6 +1785,18 @@ try {
         $allowedPages = ['home', 'calendar', 'tasks', 'notes', 'assistant', 'account', 'pricing'];
         if (!in_array($targetPage, $allowedPages, true)) {
             $targetPage = 'home';
+        }
+
+        if ($actionUrl !== '') {
+            if (preg_match('/^(javascript|data|vbscript):/i', $actionUrl)) {
+                json_error('لینک واردشده معتبر نیست', 400);
+            }
+            if (!preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//', $actionUrl)) {
+                $actionUrl = 'https://' . $actionUrl;
+            }
+            if (stripos($actionUrl, 'yadeto://') !== 0 && !filter_var($actionUrl, FILTER_VALIDATE_URL)) {
+                json_error('فرمت لینک اختصاصی معتبر نیست (مثال: https://yadeto.site)', 400);
+            }
         }
 
         $targetUserId = null;
@@ -1804,8 +1824,8 @@ try {
         $expiresAt = $expiresInDays !== null ? date('Y-m-d H:i:s', time() + $expiresInDays * 86400) : null;
         $id = gen_uuid();
         $stmt = db()->prepare(
-            "INSERT INTO YADETO_notifications (id, title, body, target_page, action_label, target_user_id, expires_at, created_by, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO YADETO_notifications (id, title, body, target_page, action_label, action_url, target_user_id, expires_at, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         );
         $stmt->execute([
             $id,
@@ -1813,6 +1833,7 @@ try {
             $body,
             $targetPage,
             $actionLabel !== '' ? mb_substr($actionLabel, 0, 64) : null,
+            $actionUrl !== '' ? mb_substr($actionUrl, 0, 500) : null,
             $targetUserId,
             $expiresAt,
             $uid,
