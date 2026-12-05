@@ -1,5 +1,6 @@
-﻿import { Suspense, lazy, useEffect, useState } from 'react';
+﻿import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import { Bell, ArrowLeft, X } from 'lucide-react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Sidebar, BottomNav } from '@/components/Navigation';
 import { MobileHeader } from '@/components/MobileHeader';
@@ -28,6 +29,21 @@ import { initPushNotifications, cleanupPushNotifications } from '@/services/push
 import { IntroTour, INTRO_SEEN_KEY } from '@/components/IntroTour';
 import { getItem as getStoredItem, setItem as setStoredItem } from '@/lib/safeStorage';
 import { installDiagnostics } from '@/services/diagnostics';
+import {
+  notificationsFetchApi,
+  notificationsMarkReadApi,
+  type InAppNotification,
+} from '@/lib/api';
+
+const PAGE_LABELS: Record<string, string> = {
+  home: 'داشبورد',
+  calendar: 'تقویم',
+  tasks: 'کارها',
+  notes: 'یادداشت‌ها',
+  assistant: 'دستیار هوشمند',
+  pricing: 'خرید اشتراک',
+  account: 'حساب کاربری',
+};
 
 // Install the global error capture at module load, before React mounts, so early
 // failures are recorded too. Safe to call repeatedly.
@@ -45,6 +61,58 @@ function AppShell() {
   const tasks = useCalendarStore((s) => s.tasks);
   const events = useCalendarStore((s) => s.events);
   const preferences = useCalendarStore((s) => s.preferences);
+
+  const [inAppNotifs, setInAppNotifs] = useState<InAppNotification[]>([]);
+
+  const fetchInAppNotifs = useCallback(async () => {
+    if (!useAuthStore.getState().session) return;
+    try {
+      const items = await notificationsFetchApi();
+      setInAppNotifs(items);
+    } catch {
+      // Offline or session expired: ignore silently
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!session || !user?.id) {
+      setInAppNotifs([]);
+      return;
+    }
+    void fetchInAppNotifs();
+    const timer = window.setInterval(() => {
+      void fetchInAppNotifs();
+    }, 120_000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchInAppNotifs();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [session, user?.id, fetchInAppNotifs]);
+
+  const dismissNotif = useCallback(async (id: string) => {
+    setInAppNotifs((prev) => prev.filter((n) => n.id !== id));
+    try {
+      await notificationsMarkReadApi(id);
+    } catch {
+      // Best-effort mark-read
+    }
+  }, []);
+
+  const handleOpenNotifTarget = useCallback(async (n: InAppNotification) => {
+    setInAppNotifs((prev) => prev.filter((item) => item.id !== n.id));
+    setPage(n.target_page || 'home');
+    try {
+      await notificationsMarkReadApi(n.id);
+    } catch {
+      // Best-effort mark-read
+    }
+  }, [setPage]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -410,6 +478,70 @@ function AppShell() {
       <QuickAddModal />
       <UpgradeModal />
       <AlarmOverlay />
+
+      <AnimatePresence>
+        {inAppNotifs.length > 0 && (
+          <motion.div
+            key={inAppNotifs[0].id}
+            initial={{ opacity: 0, y: -24, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -16, scale: 0.96 }}
+            transition={{ duration: 0.22 }}
+            className="fixed top-3 inset-x-3 z-50 pointer-events-none lg:mr-72"
+          >
+            <div className="mx-auto max-w-lg pointer-events-auto rounded-2xl border border-primary-200/80 bg-white/95 p-4 shadow-xl backdrop-blur-md">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary-600 to-accent-600 text-white shadow-sm">
+                  <Bell className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-slate-900 truncate">
+                      {inAppNotifs[0].title}
+                    </h4>
+                    {inAppNotifs.length > 1 && (
+                      <span className="shrink-0 rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700">
+                        +{inAppNotifs.length - 1} اعلان دیگر
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600 whitespace-pre-line">
+                    {inAppNotifs[0].body}
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenNotifTarget(inAppNotifs[0])}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-700 transition-colors"
+                    >
+                      <span>
+                        {inAppNotifs[0].action_label ||
+                          `رفتن به ${PAGE_LABELS[inAppNotifs[0].target_page] ?? 'برنامه'}`}
+                      </span>
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void dismissNotif(inAppNotifs[0].id)}
+                      className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200 transition-colors"
+                    >
+                      متوجه شدم
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void dismissNotif(inAppNotifs[0].id)}
+                  aria-label="بستن اعلان"
+                  className="shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -336,6 +336,60 @@ export async function adminGiftCodeDelete(id: string): Promise<void> {
   await apiCall('admin_gift_code_delete', { id });
 }
 
+export type NotificationTargetPage =
+  | 'home'
+  | 'calendar'
+  | 'tasks'
+  | 'notes'
+  | 'assistant'
+  | 'pricing'
+  | 'account';
+
+export interface InAppNotification {
+  id: string;
+  title: string;
+  body: string;
+  target_page: NotificationTargetPage;
+  action_label: string | null;
+  target_user_id: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface AdminNotificationRow extends InAppNotification {
+  target_phone?: string | null;
+  read_count?: number | string;
+}
+
+export async function notificationsFetchApi(): Promise<InAppNotification[]> {
+  const res = await apiCall('notifications_fetch');
+  return Array.isArray(res) ? res : [];
+}
+
+export async function notificationsMarkReadApi(notificationId: string): Promise<void> {
+  await apiCall('notifications_mark_read', { notification_id: notificationId });
+}
+
+export async function adminNotificationsList(): Promise<AdminNotificationRow[]> {
+  const res = await apiCall('admin_notifications_list');
+  return Array.isArray(res) ? res : [];
+}
+
+export async function adminNotificationSend(input: {
+  title: string;
+  body: string;
+  target_page: NotificationTargetPage;
+  action_label?: string | null;
+  target_phone?: string | null;
+  expires_in_days?: number | null;
+}): Promise<{ success: boolean; id: string }> {
+  return apiCall('admin_notification_send', input);
+}
+
+export async function adminNotificationDelete(id: string): Promise<void> {
+  await apiCall('admin_notification_delete', { id });
+}
+
 // ─── Zarinpal Payments ─────────────────────────────────────────
 export interface CoinPackage {
   id: string;

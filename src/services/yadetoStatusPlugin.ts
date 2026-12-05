@@ -33,6 +33,7 @@ export interface YadetoStatusPluginApi {
     summaryLine: string;
     detailsText: string;
     stickyEnabled: boolean;
+    dailySchedulesJson?: string;
   }) => Promise<void>;
   saveAlarmPrefs: (opts: { soundId: string; vibrate: boolean }) => Promise<void>;
   scheduleAlarm: (opts: {

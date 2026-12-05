@@ -41,6 +41,7 @@ public final class YadetoStatusHelper {
     public static final String KEY_ALARM_VIBRATE = "alarmVibrate";
 
     public static final String KEY_SAVED_DATE = "savedDateIso";
+    public static final String KEY_DAILY_SCHEDULES = "dailySchedulesJson";
     public static final String KEY_LAST_FIRED_TITLE = "lastFiredTitle";
     public static final String KEY_LAST_FIRED_EXPECTED = "lastFiredExpectedMs";
     public static final String KEY_LAST_FIRED_ACTUAL = "lastFiredActualMs";
@@ -168,7 +169,7 @@ public final class YadetoStatusHelper {
         nextMidnight.set(java.util.Calendar.MILLISECOND, 0);
 
         Intent intent = new Intent(context, YadetoBootReceiver.class);
-        intent.setAction(Intent.ACTION_DATE_CHANGED);
+        intent.setAction(YadetoBootReceiver.ACTION_MIDNIGHT_REFRESH);
         intent.setPackage(context.getPackageName());
         PendingIntent pi = PendingIntent.getBroadcast(
             context,
@@ -179,23 +180,25 @@ public final class YadetoStatusHelper {
 
         long triggerAt = nextMidnight.getTimeInMillis();
         try {
+            // Use RTC_WAKEUP so the device wakes up briefly at 00:00:05 to roll over
+            // the Jalali date, day badge icon, daily tasks summary, and widgets.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (am.canScheduleExactAlarms()) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
                 } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             } else {
-                am.setExact(AlarmManager.RTC, triggerAt, pi);
+                am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             }
         } catch (SecurityException se) {
             Log.w(TAG, "scheduleMidnightUpdate security exception, fallback to setAndAllowWhileIdle", se);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pi);
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             } else {
-                am.set(AlarmManager.RTC, triggerAt, pi);
+                am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             }
         }
     }
@@ -207,15 +210,70 @@ public final class YadetoStatusHelper {
         String detailsText,
         boolean stickyEnabled
     ) {
+        saveStatus(context, dateLabel, summaryLine, detailsText, stickyEnabled, null);
+    }
+
+    public static void saveStatus(
+        Context context,
+        String dateLabel,
+        String summaryLine,
+        String detailsText,
+        boolean stickyEnabled,
+        String dailySchedulesJson
+    ) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit()
+        SharedPreferences.Editor editor = prefs.edit()
             .putString(KEY_DATE, dateLabel)
             .putString(KEY_SUMMARY, summaryLine)
             .putString(KEY_DETAILS, detailsText)
             .putBoolean(KEY_STICKY, stickyEnabled)
-            .putString(KEY_SAVED_DATE, getTodayIso())
-            .apply();
+            .putString(KEY_SAVED_DATE, getTodayIso());
+        if (dailySchedulesJson != null && !dailySchedulesJson.trim().isEmpty()) {
+            editor.putString(KEY_DAILY_SCHEDULES, dailySchedulesJson);
+        }
+        editor.apply();
         scheduleMidnightUpdate(context);
+    }
+
+    /**
+     * Checks whether the calendar date has rolled over since the last save.
+     * If so, automatically updates the Jalali date label and loads that day's
+     * pre-cached tasks/events summary (if synced) without needing to reopen the app.
+     */
+    public static void refreshDailyStatusPrefsIfDateChanged(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String todayIso = getTodayIso();
+        String savedIso = prefs.getString(KEY_SAVED_DATE, "");
+        String dateLabel = prefs.getString(KEY_DATE, "");
+
+        if (!todayIso.equals(savedIso) || dateLabel.isEmpty() || dateLabel.equals("تقویم یادتو")) {
+            String nextDateLabel = getTodayJalaliFull();
+            String nextSummary = "برای مشاهده و مدیریت برنامه روز لمس کنید";
+            String nextDetails = "امروز برنامه‌ای ثبت نشده — برای ثبت کار یا رویداد ضربه بزنید";
+
+            String rawSchedules = prefs.getString(KEY_DAILY_SCHEDULES, "");
+            if (rawSchedules != null && !rawSchedules.isEmpty()) {
+                try {
+                    JSONObject allDays = new JSONObject(rawSchedules);
+                    JSONObject dayObj = allDays.optJSONObject(todayIso);
+                    if (dayObj != null) {
+                        String dl = dayObj.optString("dateLabel", "");
+                        String sl = dayObj.optString("summaryLine", "");
+                        String dt = dayObj.optString("detailsText", "");
+                        if (!dl.isEmpty()) nextDateLabel = dl;
+                        if (!sl.isEmpty()) nextSummary = sl;
+                        nextDetails = dt;
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            prefs.edit()
+                .putString(KEY_DATE, nextDateLabel)
+                .putString(KEY_SUMMARY, nextSummary)
+                .putString(KEY_DETAILS, nextDetails)
+                .putString(KEY_SAVED_DATE, todayIso)
+                .apply();
+        }
     }
 
     public static void showOrCancelOngoingNotification(Context context) {
@@ -224,31 +282,17 @@ public final class YadetoStatusHelper {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
+        refreshDailyStatusPrefsIfDateChanged(context);
+        scheduleMidnightUpdate(context);
+
         if (!sticky) {
             nm.cancel(NOTIFICATION_ID);
             return;
         }
 
-        // Always check if day has changed since last save and compute fresh date
-        String todayIso = getTodayIso();
-        String savedIso = prefs.getString(KEY_SAVED_DATE, "");
-        String dateLabel = prefs.getString(KEY_DATE, "");
+        String dateLabel = prefs.getString(KEY_DATE, getTodayJalaliFull());
         String summaryLine = prefs.getString(KEY_SUMMARY, "برنامه امروز آماده است");
         String detailsText = prefs.getString(KEY_DETAILS, "");
-
-        if (!todayIso.equals(savedIso) || dateLabel.isEmpty() || dateLabel.equals("تقویم یادتو")) {
-            dateLabel = getTodayJalaliFull();
-            summaryLine = "برای مشاهده و مدیریت برنامه روز لمس کنید";
-            detailsText = "امروز برنامه‌ای ثبت نشده — برای ثبت کار یا رویداد ضربه بزنید";
-            prefs.edit()
-                .putString(KEY_DATE, dateLabel)
-                .putString(KEY_SUMMARY, summaryLine)
-                .putString(KEY_DETAILS, detailsText)
-                .putString(KEY_SAVED_DATE, todayIso)
-                .apply();
-        }
-
-        scheduleMidnightUpdate(context);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
@@ -316,6 +360,7 @@ public final class YadetoStatusHelper {
     }
 
     public static void updateAllWidgets(Context context) {
+        refreshDailyStatusPrefsIfDateChanged(context);
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         if (manager == null) return;
 

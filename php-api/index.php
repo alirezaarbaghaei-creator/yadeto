@@ -267,6 +267,27 @@ function init_tables(): void {
             UNIQUE KEY uniq_gift_user (gift_code_id, user_id),
             INDEX idx_gift_redemptions_user (user_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS YADETO_notifications (
+            id CHAR(36) PRIMARY KEY,
+            title VARCHAR(255) NOT NULL,
+            body TEXT NOT NULL,
+            target_page VARCHAR(32) NOT NULL DEFAULT 'home',
+            action_label VARCHAR(64) DEFAULT NULL,
+            target_user_id CHAR(36) DEFAULT NULL,
+            expires_at DATETIME DEFAULT NULL,
+            created_by CHAR(36) DEFAULT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_notif_target_created (target_user_id, created_at),
+            INDEX idx_notif_expires (expires_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS YADETO_notification_reads (
+            id CHAR(36) PRIMARY KEY,
+            notification_id CHAR(36) NOT NULL,
+            user_id CHAR(36) NOT NULL,
+            read_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_notif_read (notification_id, user_id),
+            INDEX idx_notif_reads_user (user_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     ];
 
     foreach ($ddl as $sql) {
@@ -1043,6 +1064,35 @@ try {
         ]);
     }
 
+    // ─── In-App Notifications: fetch unread for current user ─
+    if ($act === 'notifications_fetch') {
+        $stmt = db()->prepare(
+            "SELECT n.id, n.title, n.body, n.target_page, n.action_label, n.target_user_id, n.expires_at, n.created_at
+             FROM YADETO_notifications n
+             LEFT JOIN YADETO_notification_reads r
+               ON r.notification_id = n.id AND r.user_id = ?
+             WHERE r.id IS NULL
+               AND (n.target_user_id IS NULL OR n.target_user_id = ?)
+               AND (n.expires_at IS NULL OR n.expires_at > NOW())
+             ORDER BY n.created_at DESC
+             LIMIT 20"
+        );
+        $stmt->execute([$uid, $uid]);
+        json_out($stmt->fetchAll());
+    }
+
+    // ─── In-App Notifications: mark read ──────────────────────
+    if ($act === 'notifications_mark_read') {
+        $nid = trim((string)($b['notification_id'] ?? ''));
+        if (!$nid) json_error('شناسه اعلان نامعتبر است', 400);
+        $stmt = db()->prepare(
+            "INSERT IGNORE INTO YADETO_notification_reads (id, notification_id, user_id)
+             VALUES (?, ?, ?)"
+        );
+        $stmt->execute([uuid4(), $nid, $uid]);
+        json_out(['success' => true]);
+    }
+
     // ─── Profiles ─────────────────────────────────────────────
     // ─── Calendar sync (tasks) ────────────────────────────────
     if ($act === 'calendar_tasks_list') {
@@ -1695,6 +1745,73 @@ try {
         if (!$id) json_error('شناسه کد هدیه نامعتبر است', 400);
         db()->prepare("DELETE FROM YADETO_gift_redemptions WHERE gift_code_id = ?")->execute([$id]);
         db()->prepare("DELETE FROM YADETO_gift_codes WHERE id = ?")->execute([$id]);
+        json_out(['success' => true]);
+    }
+
+    // ─── Admin: Custom In-App Notifications ───────────────────
+    if ($act === 'admin_notifications_list') {
+        $rows = db()->query(
+            "SELECT n.id, n.title, n.body, n.target_page, n.action_label, n.target_user_id, n.expires_at, n.created_at,
+                    u.phone AS target_phone,
+                    (SELECT COUNT(*) FROM YADETO_notification_reads r WHERE r.notification_id = n.id) AS read_count
+             FROM YADETO_notifications n
+             LEFT JOIN YADETO_users u ON u.id = n.target_user_id
+             ORDER BY n.created_at DESC
+             LIMIT 100"
+        )->fetchAll();
+        json_out($rows);
+    }
+
+    if ($act === 'admin_notification_send') {
+        $title = trim((string)($b['title'] ?? ''));
+        $body = trim((string)($b['body'] ?? ''));
+        $targetPage = trim((string)($b['target_page'] ?? 'home'));
+        $actionLabel = trim((string)($b['action_label'] ?? ''));
+        $targetPhone = trim((string)($b['target_phone'] ?? ''));
+        $expiresInDays = isset($b['expires_in_days']) && $b['expires_in_days'] !== '' && $b['expires_in_days'] !== null
+            ? max(1, min(365, (int)$b['expires_in_days']))
+            : null;
+
+        if (!$title || !$body) json_error('عنوان و متن اعلان الزامی است', 400);
+        $allowedPages = ['home', 'calendar', 'tasks', 'notes', 'assistant', 'account', 'pricing'];
+        if (!in_array($targetPage, $allowedPages, true)) {
+            $targetPage = 'home';
+        }
+
+        $targetUserId = null;
+        if ($targetPhone !== '') {
+            $norm = normalize_phone($targetPhone);
+            $uStmt = db()->prepare("SELECT id FROM YADETO_users WHERE phone = ? LIMIT 1");
+            $uStmt->execute([$norm]);
+            $uRow = $uStmt->fetch();
+            if (!$uRow) json_error('کاربری با این شماره موبایل یافت نشد', 404);
+            $targetUserId = $uRow['id'];
+        }
+
+        $expiresAt = $expiresInDays !== null ? gmdate('Y-m-d H:i:s', time() + $expiresInDays * 86400) : null;
+        $id = uuid4();
+        $stmt = db()->prepare(
+            "INSERT INTO YADETO_notifications (id, title, body, target_page, action_label, target_user_id, expires_at, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        );
+        $stmt->execute([
+            $id,
+            mb_substr($title, 0, 255),
+            $body,
+            $targetPage,
+            $actionLabel !== '' ? mb_substr($actionLabel, 0, 64) : null,
+            $targetUserId,
+            $expiresAt,
+            $uid,
+        ]);
+        json_out(['success' => true, 'id' => $id]);
+    }
+
+    if ($act === 'admin_notification_delete') {
+        $id = (string)($b['id'] ?? '');
+        if (!$id) json_error('شناسه اعلان نامعتبر است', 400);
+        db()->prepare("DELETE FROM YADETO_notification_reads WHERE notification_id = ?")->execute([$id]);
+        db()->prepare("DELETE FROM YADETO_notifications WHERE id = ?")->execute([$id]);
         json_out(['success' => true]);
     }
 

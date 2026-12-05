@@ -4,16 +4,19 @@ import {
   Users, Settings, BarChart3, MessageSquare, Cpu, Trash2, Plus, Shield,
   CheckCircle2, AlertCircle, Loader2, Search, Edit2, X, Save, Phone, KeyRound,
   CreditCard, FileText, Star, Eye, Database, Crown, Zap, Gift, Receipt, Download,
-  LogOut, ListTodo, CalendarDays,
+  LogOut, ListTodo, CalendarDays, Bell, Send,
 } from 'lucide-react';
 import * as api from '@/lib/api';
 import { getStoredApiUrl, setApiUrl } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 import { PLANS, formatToman, type PlanId } from '@/data/plans';
-import type { AdminUserRow, AdminSettings, AdminStats, GiftCodeRow } from '@/lib/api';
+import type {
+  AdminUserRow, AdminSettings, AdminStats, GiftCodeRow,
+  AdminNotificationRow, NotificationTargetPage,
+} from '@/lib/api';
 import { exportToExcel } from '@/lib/excelExport';
 
-type Tab = 'stats' | 'users' | 'subs' | 'gifts' | 'sms' | 'ai' | 'payments' | 'transactions' | 'database';
+type Tab = 'stats' | 'users' | 'subs' | 'gifts' | 'notifications' | 'sms' | 'ai' | 'payments' | 'transactions' | 'database';
 
 export function AdminPage() {
   const [tab, setTab] = useState<Tab>('stats');
@@ -62,6 +65,7 @@ export function AdminPage() {
     { id: 'users', label: 'کاربران', icon: Users },
     { id: 'subs', label: 'اشتراک‌ها', icon: Crown },
     { id: 'gifts', label: 'کد هدیه', icon: Gift },
+    { id: 'notifications', label: 'اعلان‌ها', icon: Bell },
     { id: 'transactions', label: 'پرداخت‌ها', icon: Receipt },
     { id: 'sms', label: 'پنل پیامک', icon: MessageSquare },
     { id: 'ai', label: 'هوش مصنوعی', icon: Cpu },
@@ -136,6 +140,7 @@ export function AdminPage() {
           {tab === 'users' && <UsersTab users={users} onReload={loadUsers} />}
           {tab === 'subs' && <SubsTab />}
           {tab === 'gifts' && <GiftCodesTab />}
+          {tab === 'notifications' && <NotificationsTab />}
           {tab === 'transactions' && <TransactionsTab />}
           {tab === 'sms' && settings && <SmsTab settings={settings} onSave={loadSettings} />}
           {tab === 'ai' && settings && <AiTab settings={settings} onSave={loadSettings} />}
@@ -921,6 +926,272 @@ function GiftCodesTab() {
                   <tr>
                     <td colSpan={6} className="text-center text-slate-400 py-8 text-sm">
                       هنوز کد هدیه‌ای ساخته نشده است
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {toast && <Toast text={toast} />}
+    </div>
+  );
+}
+
+// ─── Notifications Tab ─────────────────────────────────────────
+const TARGET_PAGE_OPTIONS: { value: NotificationTargetPage; label: string }[] = [
+  { value: 'home', label: 'داشبورد (صفحه اصلی)' },
+  { value: 'calendar', label: 'تقویم و رویدادها' },
+  { value: 'tasks', label: 'کارها و وظایف' },
+  { value: 'notes', label: 'یادداشت‌ها' },
+  { value: 'assistant', label: 'دستیار هوشمند' },
+  { value: 'pricing', label: 'خرید اشتراک / طرح‌ها' },
+  { value: 'account', label: 'حساب کاربری و کد هدیه' },
+];
+
+function NotificationsTab() {
+  const [items, setItems] = useState<AdminNotificationRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const [toast, setToast] = useState('');
+
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [targetPage, setTargetPage] = useState<NotificationTargetPage>('home');
+  const [actionLabel, setActionLabel] = useState('');
+  const [targetPhone, setTargetPhone] = useState('');
+  const [expiresInDays, setExpiresInDays] = useState('7');
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 2500);
+  };
+
+  const loadList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await api.adminNotificationsList();
+      setItems(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'خطا در دریافت اعلان‌ها');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadList();
+  }, [loadList]);
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!title.trim() || !body.trim()) {
+      setError('عنوان و متن اعلان را وارد کنید');
+      return;
+    }
+    setSending(true);
+    try {
+      const daysNum = expiresInDays.trim() ? Number(expiresInDays) : null;
+      await api.adminNotificationSend({
+        title: title.trim(),
+        body: body.trim(),
+        target_page: targetPage,
+        action_label: actionLabel.trim() || null,
+        target_phone: targetPhone.trim() || null,
+        expires_in_days: daysNum && daysNum > 0 ? daysNum : null,
+      });
+      setTitle('');
+      setBody('');
+      setActionLabel('');
+      setTargetPhone('');
+      showToast('اعلان داخلی با موفقیت ثبت و ارسال شد');
+      await loadList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ارسال اعلان');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setError('');
+    try {
+      await api.adminNotificationDelete(id);
+      setItems((prev) => prev.filter((item) => item.id !== id));
+      showToast('اعلان حذف شد');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در حذف اعلان');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-2xl border border-slate-200/70 bg-white/80 backdrop-blur-sm p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Bell className="h-5 w-5 text-primary-600" />
+          <h3 className="font-bold text-slate-800">ارسال اعلان داخلی (In-App)</h3>
+        </div>
+        <p className="text-xs text-slate-500">
+          اعلان ارسالی به صورت بنر داخل برنامه برای کاربر نمایش داده می‌شود و با زدن دکمه اقدام، مستقیماً به بخش انتخاب‌شده ارجاع داده می‌شود.
+        </p>
+
+        <form onSubmit={handleSend} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="sm:col-span-2 lg:col-span-1">
+            <label className="text-xs font-medium text-slate-600 block mb-1">عنوان اعلان *</label>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="مثلاً: تخفیف ویژه یا قابلیت جدید"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-slate-600 block mb-1">صفحه مقصد ارجاع</label>
+            <select
+              value={targetPage}
+              onChange={(e) => setTargetPage(e.target.value as NotificationTargetPage)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-primary-400 focus:outline-none"
+            >
+              {TARGET_PAGE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-slate-600 block mb-1">متن دکمه ارجاع (اختیاری)</label>
+            <input
+              type="text"
+              value={actionLabel}
+              onChange={(e) => setActionLabel(e.target.value)}
+              placeholder="پیش‌فرض: رفتن به صفحه مقصد"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
+            />
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-2">
+            <label className="text-xs font-medium text-slate-600 block mb-1">متن کامل اعلان *</label>
+            <input
+              type="text"
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder="پیام خود را برای کاربران بنویسید..."
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-xs font-medium text-slate-600 block mb-1">موبایل کاربر (خالی = همه)</label>
+              <input
+                type="text"
+                dir="ltr"
+                value={targetPhone}
+                onChange={(e) => setTargetPhone(e.target.value)}
+                placeholder="0912..."
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-600 block mb-1">انقضا (روز)</label>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                dir="ltr"
+                value={expiresInDays}
+                onChange={(e) => setExpiresInDays(e.target.value)}
+                placeholder="7"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-3 flex justify-end pt-1">
+            <button
+              type="submit"
+              disabled={sending}
+              className="inline-flex items-center gap-2 rounded-xl bg-primary-600 hover:bg-primary-700 disabled:opacity-60 px-5 py-2.5 text-sm font-semibold text-white transition-colors"
+            >
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              ارسال اعلان داخلی
+            </button>
+          </div>
+        </form>
+
+        {error && <ErrorBox text={error} />}
+      </div>
+
+      <div className="rounded-2xl border border-slate-200/70 bg-white/80 backdrop-blur-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+          <h4 className="font-bold text-sm text-slate-800">
+            اعلان‌های ارسال‌شده ({items.length.toLocaleString('fa-IR')})
+          </h4>
+        </div>
+        {loading ? (
+          <div className="flex justify-center py-10">
+            <Loader2 className="h-6 w-6 animate-spin text-primary-500" />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-slate-100 text-xs text-slate-400">
+                  <th className="text-right font-medium px-4 py-3">عنوان و متن</th>
+                  <th className="text-right font-medium px-4 py-3">مقصد ارجاع</th>
+                  <th className="text-right font-medium px-4 py-3">مخاطب</th>
+                  <th className="text-right font-medium px-4 py-3">مشاهده / انقضا</th>
+                  <th className="text-center font-medium px-4 py-3">حذف</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((n) => {
+                  const pageLabel = TARGET_PAGE_OPTIONS.find((o) => o.value === n.target_page)?.label ?? n.target_page;
+                  return (
+                    <tr key={n.id} className="border-b border-slate-100/60 hover:bg-slate-50/40">
+                      <td className="px-4 py-3 max-w-xs">
+                        <p className="font-bold text-slate-800 text-xs">{n.title}</p>
+                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{n.body}</p>
+                        {n.action_label && (
+                          <span className="inline-block mt-1 rounded bg-primary-50 px-2 py-0.5 text-[11px] font-medium text-primary-700">
+                            دکمه: {n.action_label}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">{pageLabel}</td>
+                      <td className="px-4 py-3 text-xs text-slate-600" dir="ltr">
+                        {n.target_phone ? n.target_phone : 'همه کاربران'}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-500">
+                        <div>{Number(n.read_count ?? 0).toLocaleString('fa-IR')} نفر دیده</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5" dir="ltr">
+                          {n.expires_at ? n.expires_at.slice(0, 10) : 'بدون انقضا'}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(n.id)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {items.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="text-center text-slate-400 py-8 text-sm">
+                      هنوز اعلانی ارسال نشده است
                     </td>
                   </tr>
                 )}

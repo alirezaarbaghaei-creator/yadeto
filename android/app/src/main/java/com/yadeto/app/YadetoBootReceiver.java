@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 
 public class YadetoBootReceiver extends BroadcastReceiver {
+    public static final String ACTION_MIDNIGHT_REFRESH = "com.yadeto.app.ACTION_MIDNIGHT_REFRESH";
     public static final String ACTION_TIME_SET_CUSTOM = "android.intent.action.TIME_SET";
     public static final String ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON";
     public static final String ACTION_EXACT_ALARM_PERMISSION_CHANGED =
@@ -17,6 +18,7 @@ public class YadetoBootReceiver extends BroadcastReceiver {
                 || ACTION_QUICKBOOT_POWERON.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
                 || Intent.ACTION_DATE_CHANGED.equals(action)
+                || ACTION_MIDNIGHT_REFRESH.equals(action)
                 || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
                 || ACTION_TIME_SET_CUSTOM.equals(action)
                 || ACTION_EXACT_ALARM_PERMISSION_CHANGED.equals(action)) {
@@ -26,8 +28,10 @@ public class YadetoBootReceiver extends BroadcastReceiver {
             // and when exact-alarm access is granted from Android Settings.
             YadetoStatusHelper.rescheduleAllPersistedAlarms(context);
             if (Intent.ACTION_DATE_CHANGED.equals(action)
+                    || ACTION_MIDNIGHT_REFRESH.equals(action)
                     || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
-                    || ACTION_TIME_SET_CUSTOM.equals(action)) {
+                    || ACTION_TIME_SET_CUSTOM.equals(action)
+                    || Intent.ACTION_BOOT_COMPLETED.equals(action)) {
                 YadetoStatusHelper.scheduleMidnightUpdate(context);
             }
         }

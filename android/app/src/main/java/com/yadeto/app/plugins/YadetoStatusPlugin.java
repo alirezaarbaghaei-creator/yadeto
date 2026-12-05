@@ -53,8 +53,9 @@ public class YadetoStatusPlugin extends Plugin {
         String summaryLine = call.getString("summaryLine", "");
         String detailsText = call.getString("detailsText", "");
         boolean stickyEnabled = Boolean.TRUE.equals(call.getBoolean("stickyEnabled", true));
+        String dailySchedulesJson = call.getString("dailySchedulesJson", "");
 
-        YadetoStatusHelper.saveStatus(getContext(), dateLabel, summaryLine, detailsText, stickyEnabled);
+        YadetoStatusHelper.saveStatus(getContext(), dateLabel, summaryLine, detailsText, stickyEnabled, dailySchedulesJson);
         YadetoStatusHelper.showOrCancelOngoingNotification(getContext());
         YadetoStatusHelper.updateAllWidgets(getContext());
 
