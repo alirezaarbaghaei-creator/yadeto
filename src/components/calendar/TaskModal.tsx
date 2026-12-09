@@ -33,7 +33,9 @@ const CATEGORIES: { value: TaskCategory; label: string }[] = [
 
 const RECURRENCES: { value: RecurrenceType; label: string }[] = [
   { value: 'none', label: 'بدون تکرار' },
-  { value: 'daily', label: 'روزانه' },
+  { value: 'daily', label: 'هر روز' },
+  { value: 'even_days', label: 'روزهای زوج (ش/د/چ)' },
+  { value: 'odd_days', label: 'روزهای فرد (ی/س/پ)' },
   { value: 'weekly', label: 'هفتگی' },
   { value: 'monthly', label: 'ماهانه' },
   { value: 'yearly', label: 'سالانه' },
@@ -58,6 +60,9 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
   const [priority, setPriority] = useState<Priority>('medium');
   const [category, setCategory] = useState<TaskCategory>('other');
   const [recurrence, setRecurrence] = useState<RecurrenceType>('none');
+  const [hasEndDate, setHasEndDate] = useState(false);
+  const [endJalali, setEndJalali] = useState<MJalaliDate>(getTodayJalali());
+  const [showEndCalendar, setShowEndCalendar] = useState(false);
   const [reminder, setReminder] = useState<number>(-1);
   const [showCalendar, setShowCalendar] = useState(false);
 
@@ -65,7 +70,8 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
     if (!open) return;
     setTitle(task?.title || '');
     const dateStr = task?.dueDate || defaultDate || '';
-    setSelectedJalali(dateStr ? isoDateToJalali(dateStr) : getTodayJalali());
+    const startJ = dateStr ? isoDateToJalali(dateStr) : getTodayJalali();
+    setSelectedJalali(startJ);
     if (task?.dueTime) {
       setTime(task.dueTime);
       setHasTime(true);
@@ -77,6 +83,14 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
     setPriority(task?.priority || 'medium');
     setCategory(task?.category || 'other');
     setRecurrence(task?.recurrence || 'none');
+    if (task?.recurrenceEndDate) {
+      setHasEndDate(true);
+      setEndJalali(isoDateToJalali(task.recurrenceEndDate));
+    } else {
+      setHasEndDate(false);
+      setEndJalali(startJ);
+    }
+    setShowEndCalendar(false);
     setReminder(task?.reminder ?? -1);
     setShowCalendar(false);
   }, [open, task, defaultDate]);
@@ -86,6 +100,8 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
   const handleSave = () => {
     if (!title.trim()) return;
     const dueDate = toISO(selectedJalali);
+    const recurrenceEndDate =
+      recurrence !== 'none' && hasEndDate ? toISO(endJalali) : undefined;
     const dueTime = hasTime ? time : undefined;
     if (dueTime && reminder >= 0) {
       void requestNotificationPermissions();
@@ -101,6 +117,8 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
       priority,
       category,
       recurrence,
+      recurrenceEndDate,
+      dayOfMonth: recurrence === 'monthly' ? selectedJalali.day : undefined,
       reminder,
     });
     onClose();
@@ -251,6 +269,68 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
                 </button>
               ))}
             </div>
+            {recurrence !== 'none' && (
+              <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-slate-600">تاریخ پایان تکرار (اختیاری)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHasEndDate((v) => !v);
+                      setShowEndCalendar(false);
+                    }}
+                    className={`rounded-full border px-3 py-1 text-[11px] transition-all ${
+                      hasEndDate
+                        ? 'border-primary-400 bg-primary-50 text-primary-700'
+                        : 'border-slate-200 bg-white text-slate-400'
+                    }`}
+                  >
+                    {hasEndDate ? 'تا تاریخ مشخص' : 'نامحدود'}
+                  </button>
+                </div>
+                {hasEndDate && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowEndCalendar((v) => !v)}
+                      className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-700 hover:border-primary-300"
+                    >
+                      <span className="flex items-center gap-2">
+                        <CalendarIcon className="h-4 w-4 text-primary-600" />
+                        {formatJalali(endJalali, 'long')}
+                      </span>
+                      <span className="text-xs text-primary-600">تغییر</span>
+                    </button>
+                    {showEndCalendar && (
+                      <div className="mt-2">
+                        <MiniCalendar
+                          view={{ year: endJalali.year, month: endJalali.month, day: 1 }}
+                          selected={endJalali}
+                          onSelect={(d) => {
+                            setEndJalali(d);
+                            setShowEndCalendar(false);
+                          }}
+                          onNavigate={(dir) => {
+                            setEndJalali((prev) => {
+                              let month = prev.month + dir;
+                              let year = prev.year;
+                              if (month < 1) {
+                                month = 12;
+                                year -= 1;
+                              } else if (month > 12) {
+                                month = 1;
+                                year += 1;
+                              }
+                              return { year, month, day: 1 };
+                            });
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {hasTime && (

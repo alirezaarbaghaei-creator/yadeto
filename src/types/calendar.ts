@@ -5,7 +5,14 @@
 
 export type Priority = 'low' | 'medium' | 'high';
 export type TaskStatus = 'pending' | 'completed' | 'skipped' | 'cancelled';
-export type RecurrenceType = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+export type RecurrenceType =
+  | 'none'
+  | 'daily'
+  | 'weekly'
+  | 'monthly'
+  | 'yearly'
+  | 'even_days'
+  | 'odd_days';
 export type TaskCategory =
   | 'work'
   | 'personal'
@@ -29,6 +36,8 @@ export interface Task {
   category: TaskCategory;
   status: TaskStatus;
   recurrence: RecurrenceType;
+  /** Optional Gregorian ISO end date (YYYY-MM-DD) for recurring tasks */
+  recurrenceEndDate?: string;
   dayOfMonth?: number;
   monthOfYear?: number;
   /** minutes before due time */
@@ -51,6 +60,7 @@ export interface CalendarEvent {
   color: string;
   reminder?: number;
   recurrence?: RecurrenceType;
+  recurrenceEndDate?: string;
   createdAt: string;
   userId: string;
 }

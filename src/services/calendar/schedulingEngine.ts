@@ -13,6 +13,7 @@ import {
   addJalaliDays,
   getTodayJalali,
   gregorianToISO,
+  isoToJalali,
 } from '@/utils/jalaliDate';
 
 interface SchedulingParams {
@@ -225,24 +226,43 @@ export function expandRecurringTask(
 ): Task | null {
   if (task.recurrence === 'none' || task.recurrence === undefined) return null;
   if (targetISO < task.dueDate) return null;
+  if (task.recurrenceEndDate && targetISO > task.recurrenceEndDate) return null;
+
+  const target = new Date(targetISO + 'T00:00:00');
+  const jsDow = target.getDay(); // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
+
+  if (task.recurrence === 'even_days') {
+    // Persian even days: Saturday (6), Monday (1), Wednesday (3)
+    return jsDow === 6 || jsDow === 1 || jsDow === 3 ? task : null;
+  }
+  if (task.recurrence === 'odd_days') {
+    // Persian odd days: Sunday (0), Tuesday (2), Thursday (4)
+    return jsDow === 0 || jsDow === 2 || jsDow === 4 ? task : null;
+  }
+
   if (targetISO === task.dueDate) return task;
 
   const diffDays = Math.round(
-    (new Date(targetISO + 'T00:00:00').getTime() - new Date(task.dueDate + 'T00:00:00').getTime()) / 86400000,
+    (target.getTime() - new Date(task.dueDate + 'T00:00:00').getTime()) / 86400000,
   );
   const t = new Date(task.dueDate + 'T00:00:00');
-  const target = new Date(targetISO + 'T00:00:00');
 
   switch (task.recurrence) {
     case 'daily':
       return task;
     case 'weekly':
       return diffDays % 7 === 0 ? task : null;
-    case 'monthly':
-      // same day-of-month
-      return t.getDate() === target.getDate() ? task : null;
-    case 'yearly':
-      return t.getMonth() === target.getMonth() && t.getDate() === target.getDate() ? task : null;
+    case 'monthly': {
+      // Match Jalali day-of-month (preferred for Persian calendar)
+      const targetJ = isoToJalali(targetISO);
+      const expectedDay = task.dayOfMonth ?? isoToJalali(task.dueDate).day;
+      return targetJ.day === expectedDay ? task : null;
+    }
+    case 'yearly': {
+      const originJ = isoToJalali(task.dueDate);
+      const targetJ = isoToJalali(targetISO);
+      return originJ.month === targetJ.month && originJ.day === targetJ.day ? task : null;
+    }
     default:
       return null;
   }
@@ -253,7 +273,13 @@ export function getVisibleTasksForDate(
   allTasks: Task[],
   targetISO: string,
 ): Task[] {
-  const real = allTasks.filter((t) => t.dueDate === targetISO);
+  const real = allTasks.filter((t) => {
+    if (t.dueDate !== targetISO) return false;
+    if (t.recurrence === 'even_days' || t.recurrence === 'odd_days') {
+      return expandRecurringTask(t, targetISO) !== null;
+    }
+    return true;
+  });
   const recurring = allTasks
     .filter((t) => t.dueDate !== targetISO)
     .map((t) => expandRecurringTask(t, targetISO))

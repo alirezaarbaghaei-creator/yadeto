@@ -65,8 +65,10 @@ let messageCounter = Date.now();
 const nextId = () => `msg-${messageCounter++}`;
 
 const CHAT_KEY = 'assistant_chat_v1';
+const VOICE_AUTO_SEND_KEY = 'YADETO_voice_auto_send';
 
 interface StoredChat {
+  date?: string;
   messages: ChatMessage[];
 }
 
@@ -75,6 +77,8 @@ function loadStoredMessages(): ChatMessage[] {
     const raw = getStoredItem(CHAT_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as StoredChat;
+    // Daily conversation history: keep messages only for today; start fresh on a new day
+    if (parsed.date !== getTodayISO()) return [];
     return Array.isArray(parsed.messages) ? parsed.messages : [];
   } catch {
     return [];
@@ -83,7 +87,7 @@ function loadStoredMessages(): ChatMessage[] {
 
 function saveMessages(messages: ChatMessage[]): void {
   try {
-    setStoredItem(CHAT_KEY, JSON.stringify({ messages } as StoredChat));
+    setStoredItem(CHAT_KEY, JSON.stringify({ date: getTodayISO(), messages } as StoredChat));
   } catch {
     /* storage full / unavailable — chat stays in memory only */
   }
@@ -132,7 +136,9 @@ const PRIORITY_LABELS: Record<Priority, string> = {
 };
 
 const RECURRENCE_LABELS: Record<string, string> = {
-  daily: 'روزانه',
+  daily: 'هر روز',
+  even_days: 'روزهای زوج (ش/د/چ)',
+  odd_days: 'روزهای فرد (ی/س/پ)',
   weekly: 'هفتگی',
   monthly: 'ماهانه',
   yearly: 'سالانه',
@@ -229,9 +235,52 @@ export function AssistantPage() {
   const [input, setInput] = useState('');
   const [thinking, setThinking] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [voiceAutoSend, setVoiceAutoSend] = useState<boolean>(
+    () => getStoredItem(VOICE_AUTO_SEND_KEY) === '1',
+  );
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const activeChatDateRef = useRef<string>(getTodayISO());
+
+  const toggleVoiceAutoSend = useCallback(() => {
+    setVoiceAutoSend((prev) => {
+      const next = !prev;
+      setStoredItem(VOICE_AUTO_SEND_KEY, next ? '1' : '0');
+      return next;
+    });
+  }, []);
+
+  // Automatically start a new conversation when the calendar date rolls over
+  useEffect(() => {
+    const checkDayRollover = () => {
+      const nowIso = getTodayISO();
+      if (activeChatDateRef.current !== nowIso) {
+        activeChatDateRef.current = nowIso;
+        const fresh: ChatMessage[] = [{ id: nextId(), role: 'assistant', content: buildGreeting() }];
+        setMessages(fresh);
+        saveMessages(fresh);
+      }
+    };
+    const interval = window.setInterval(checkDayRollover, 60_000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') checkDayRollover();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  // Auto-grow textarea height as input wraps across lines (including voice transcription)
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 136)}px`;
+  }, [input]);
 
   // Live Program Manager Snapshot
   const todayISO = getTodayISO();
@@ -354,11 +403,18 @@ export function AssistantPage() {
         )
           ? intentData.category
           : 'personal') as TaskCategory;
-        const recurrence = (['none', 'daily', 'weekly', 'monthly', 'yearly'].includes(
+        const recurrence = (['none', 'daily', 'even_days', 'odd_days', 'weekly', 'monthly', 'yearly'].includes(
           intentData.recurrence as string,
         )
           ? intentData.recurrence
           : 'none') as RecurrenceType;
+        const rawEnd =
+          (intentData.recurrence_end_date as string) ||
+          (intentData.recurrenceEndDate as string) ||
+          (intentData.end_date as string) ||
+          '';
+        const recurrenceEndDate =
+          recurrence !== 'none' && rawEnd ? (intentDateToISO(rawEnd) ?? undefined) : undefined;
         const reminder = typeof intentData.reminder === 'number' ? intentData.reminder : -1;
         const dayOfMonth = typeof intentData.day_of_month === 'number' ? intentData.day_of_month : undefined;
 
@@ -371,6 +427,7 @@ export function AssistantPage() {
           category,
           status: 'pending',
           recurrence,
+          recurrenceEndDate,
           dayOfMonth,
           reminder,
         });
@@ -378,11 +435,17 @@ export function AssistantPage() {
           await scheduleTaskReminder(task.title, task.dueDate, task.dueTime, reminder);
         }
         void incrementTemplate(user?.id ?? 'local');
+        const recNote =
+          recurrence !== 'none'
+            ? ` (${RECURRENCE_LABELS[recurrence] ?? recurrence}${
+                recurrenceEndDate ? ` تا ${formatISOToJalaliLong(recurrenceEndDate)}` : ''
+              })`
+            : '';
         pushMessage({
           role: 'assistant',
           content: `✓ کار «${title}» برای ${formatISOToJalaliLong(iso)}${
             time ? ` ساعت ${toFaDigits(time)}` : ''
-          } ثبت شد.${task.dueTime && reminder >= 0 ? (reminder === 0 ? ' سر ساعت یادآوری می‌کنم.' : ` ${toFaDigits(reminder)} دقیقه قبل یادآوری می‌کنم.`) : ''}`,
+          }${recNote} ثبت شد.${task && task.dueTime && reminder >= 0 ? (reminder === 0 ? ' سر ساعت یادآوری می‌کنم.' : ` ${toFaDigits(reminder)} دقیقه قبل یادآوری می‌کنم.`) : ''}`,
         });
         return;
       }
@@ -584,9 +647,19 @@ export function AssistantPage() {
         }
         if (typeof intentData.reminder === 'number') updates.reminder = intentData.reminder;
         if (
-          ['none', 'daily', 'weekly', 'monthly', 'yearly'].includes(intentData.recurrence as string)
+          ['none', 'daily', 'even_days', 'odd_days', 'weekly', 'monthly', 'yearly'].includes(
+            intentData.recurrence as string,
+          )
         ) {
           updates.recurrence = intentData.recurrence as RecurrenceType;
+        }
+        const rawUpdateEnd =
+          (intentData.recurrence_end_date as string) ||
+          (intentData.recurrenceEndDate as string) ||
+          '';
+        if (rawUpdateEnd) {
+          const endIso = intentDateToISO(rawUpdateEnd);
+          if (endIso) updates.recurrenceEndDate = endIso;
         }
 
         updateEvent(target.id, updates);
@@ -642,9 +715,19 @@ export function AssistantPage() {
         }
         if (typeof intentData.reminder === 'number') updates.reminder = intentData.reminder;
         if (
-          ['none', 'daily', 'weekly', 'monthly', 'yearly'].includes(intentData.recurrence as string)
+          ['none', 'daily', 'even_days', 'odd_days', 'weekly', 'monthly', 'yearly'].includes(
+            intentData.recurrence as string,
+          )
         ) {
           updates.recurrence = intentData.recurrence as RecurrenceType;
+        }
+        const rawUpdateEnd =
+          (intentData.recurrence_end_date as string) ||
+          (intentData.recurrenceEndDate as string) ||
+          '';
+        if (rawUpdateEnd) {
+          const endIso = intentDateToISO(rawUpdateEnd);
+          if (endIso) updates.recurrenceEndDate = endIso;
         }
 
         updateTask(target.id, updates);
@@ -1161,9 +1244,17 @@ export function AssistantPage() {
   const silenceTimerRef = useRef<number | null>(null);
   const nativeSpeechCleanupRef = useRef<(() => void) | null>(null);
   const inputRef = useRef(input);
+  const voiceAutoSendRef = useRef(voiceAutoSend);
+  const sendPromptRef = useRef(sendPrompt);
   useEffect(() => {
     inputRef.current = input;
   }, [input]);
+  useEffect(() => {
+    voiceAutoSendRef.current = voiceAutoSend;
+  }, [voiceAutoSend]);
+  useEffect(() => {
+    sendPromptRef.current = sendPrompt;
+  }, [sendPrompt]);
 
   useEffect(() => {
     return () => {
@@ -1214,11 +1305,12 @@ export function AssistantPage() {
     };
 
     // On native Android APK, use in-app SpeechRecognizer (no Google popup dialog).
-    // Recognized text streams directly into the chat input and stops on pause without auto-sending.
     const statusPlugin = getYadetoStatusPlugin();
     if (statusPlugin?.startSpeechListening && statusPlugin?.addListener) {
       try {
         const handles: { remove: () => Promise<void> }[] = [];
+        let latestNativeText = '';
+        let didSendNative = false;
         const cleanup = () => {
           for (const h of handles) {
             void h.remove().catch(() => {});
@@ -1229,12 +1321,24 @@ export function AssistantPage() {
 
         handles.push(
           await statusPlugin.addListener('speechPartial', (data) => {
-            if (data?.text) setInput(joinWithBase(data.text));
+            if (data?.text) {
+              latestNativeText = joinWithBase(data.text);
+              setInput(latestNativeText);
+            }
           }),
         );
         handles.push(
           await statusPlugin.addListener('speechResult', (data) => {
-            if (data?.text) setInput(joinWithBase(data.text));
+            if (data?.text) {
+              latestNativeText = joinWithBase(data.text);
+              if (voiceAutoSendRef.current && latestNativeText.trim()) {
+                didSendNative = true;
+                setInput('');
+                sendPromptRef.current(latestNativeText.trim());
+              } else {
+                setInput(latestNativeText);
+              }
+            }
           }),
         );
         handles.push(
@@ -1248,6 +1352,11 @@ export function AssistantPage() {
         handles.push(
           await statusPlugin.addListener('speechEnd', () => {
             setIsListening(false);
+            if (!didSendNative && voiceAutoSendRef.current && latestNativeText.trim()) {
+              didSendNative = true;
+              setInput('');
+              sendPromptRef.current(latestNativeText.trim());
+            }
             cleanup();
             if (nativeSpeechCleanupRef.current === cleanup) {
               nativeSpeechCleanupRef.current = null;
@@ -1329,7 +1438,13 @@ export function AssistantPage() {
       setIsListening(false);
       const spokenText = (finalTranscript || latestCombined).trim();
       if (spokenText) {
-        setInput(joinWithBase(spokenText));
+        const combined = joinWithBase(spokenText);
+        if (voiceAutoSendRef.current && combined.trim()) {
+          setInput('');
+          sendPromptRef.current(combined.trim());
+        } else {
+          setInput(combined);
+        }
       }
     };
 
@@ -1539,7 +1654,7 @@ export function AssistantPage() {
               </div>
             )}
             <div
-              className={`max-w-[85%] sm:max-w-[78%] space-y-2 rounded-2xl px-4 py-3 text-sm leading-6 ${
+              className={`min-w-0 max-w-[85%] sm:max-w-[78%] space-y-2 rounded-2xl px-4 py-3 text-sm leading-6 break-words [overflow-wrap:anywhere] ${
                 m.role === 'user'
                   ? 'rounded-bl-md bg-primary-700 text-white shadow-sm'
                   : 'card-base rounded-br-md text-slate-700'
@@ -1551,7 +1666,7 @@ export function AssistantPage() {
                 </span>
               )}
 
-              <p className="whitespace-pre-line text-right">{m.content}</p>
+              <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-right">{m.content}</p>
 
               {/* Structured Action Preview Card */}
               {m.intentData && m.actions && m.actions.length > 0 && renderIntentPreview(m.intentData)}
@@ -1683,7 +1798,10 @@ export function AssistantPage() {
         >
           <span className="flex items-center gap-2 font-medium">
             {isListening && <span className="h-2 w-2 rounded-full bg-red-500 animate-ping" />}
-            {voiceError ?? 'در حال گوش دادن... بلافاصله پس از مکث کوتاه ارسال می‌شود'}
+            {voiceError ??
+              (voiceAutoSend
+                ? 'در حال گوش دادن... پس از پایان صحبت خودکار ارسال می‌شود'
+                : 'در حال گوش دادن... متن در کادر پیام نوشته می‌شود (ارسال دستی)')}
           </span>
           {voiceError && (
             <button onClick={() => setVoiceError(null)} className="text-red-400 hover:text-red-600">
@@ -1693,8 +1811,27 @@ export function AssistantPage() {
         </div>
       )}
 
+      {/* Voice auto-send preference toggle */}
+      <div className="mb-1.5 flex items-center justify-between px-1">
+        <button
+          type="button"
+          onClick={toggleVoiceAutoSend}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            voiceAutoSend
+              ? 'border-accent-300 bg-accent-50 text-accent-800'
+              : 'border-slate-200 bg-white/80 text-slate-500 hover:border-slate-300'
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${voiceAutoSend ? 'bg-accent-500' : 'bg-slate-300'}`}
+          />
+          ارسال خودکار ویس: {voiceAutoSend ? 'فعال' : 'غیرفعال'}
+        </button>
+        <span className="text-[10px] text-slate-400">تاریخچه مکالمه روزانه</span>
+      </div>
+
       {/* Input */}
-      <div className="card-base flex items-center gap-2 rounded-2xl p-2">
+      <div className="card-base flex items-end gap-2 rounded-2xl p-2">
         <button
           type="button"
           onClick={toggleListening}
@@ -1709,7 +1846,9 @@ export function AssistantPage() {
         >
           {isListening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
         </button>
-        <input
+        <textarea
+          ref={textareaRef}
+          rows={1}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -1718,8 +1857,8 @@ export function AssistantPage() {
               handleSend();
             }
           }}
-          placeholder={isListening ? 'در حال شنیدن صدای شما...' : 'بنویس یا صحبت کن... مثلاً «پنجشنبه ساعت ۱۵ آزمایش دارم»'}
-          className="flex-1 bg-transparent px-2 py-2 text-sm text-slate-700 placeholder:text-slate-400 focus:outline-none"
+          placeholder={isListening ? 'در حال شنیدن صدای شما...' : 'بنویس یا صحبت کن... مثلاً «از امروز تا هفته آینده هرروز ورزش کنم»'}
+          className="flex-1 min-w-0 max-h-36 overflow-y-auto resize-none bg-transparent px-2 py-2.5 text-sm leading-6 text-slate-700 placeholder:text-slate-400 focus:outline-none break-words"
         />
         <button
           onClick={handleSend}

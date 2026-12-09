@@ -6,6 +6,7 @@
 import { apiCall } from '@/lib/api';
 import type { Task, CalendarEvent, Holiday, MJalaliDate, Note } from '@/types/calendar';
 import {
+  HIJRI_MONTHS,
   getTodayJalali,
   formatJalali,
   getJalaliWeekdayName,
@@ -16,10 +17,57 @@ import {
   getStartOfMonth,
   getEndOfMonth,
   gregorianToISO,
+  getHijriForDate,
+  formatHijri,
+  getGregorianForJalali,
+  formatGregorian,
 } from '@/utils/jalaliDate';
 
 function dateToISO(date: MJalaliDate): string {
   return gregorianToISO(toGregorian(date.year, date.month, date.day));
+}
+
+function buildCalendarReferenceTables(today: MJalaliDate) {
+  const upcomingHijriMonthStarts: {
+    hijri: string;
+    monthName: string;
+    jalali: string;
+    gregorian: string;
+    iso: string;
+  }[] = [];
+  const upcomingGregorianMonthStarts: {
+    gregorian: string;
+    iso: string;
+    jalali: string;
+    hijri: string;
+  }[] = [];
+
+  for (let i = 0; i <= 370; i++) {
+    const d = addJalaliDays(today, i);
+    const g = getGregorianForJalali(d);
+    const h = getHijriForDate(g.gy, g.gm, g.gd);
+    const iso = gregorianToISO(g);
+
+    if (h.hd === 1) {
+      upcomingHijriMonthStarts.push({
+        hijri: formatHijri(h),
+        monthName: HIJRI_MONTHS[h.hm - 1] ?? '',
+        jalali: formatJalali(d, 'full'),
+        gregorian: formatGregorian(g),
+        iso,
+      });
+    }
+    if (g.gd === 1) {
+      upcomingGregorianMonthStarts.push({
+        gregorian: formatGregorian(g),
+        iso,
+        jalali: formatJalali(d, 'full'),
+        hijri: formatHijri(h),
+      });
+    }
+  }
+
+  return { upcomingHijriMonthStarts, upcomingGregorianMonthStarts };
 }
 
 export interface ClarifyData {
@@ -73,8 +121,20 @@ const SYSTEM_PROMPT = `# System Prompt — دستیار هوشمند یادتو 
 مبهم‌ها با ماهیت واقعی: امتحان=Event؛ مطالعه برای امتحان=Task؛ کلاس زبان=Event؛ تمرین زبان=Task؛ سررسید قسط=Task؛ جلسه هفتگی=Event؛ ورزش روزانه=Task.
 اگر کاربر درباره یک موضوع هم رویداد و هم کار دارد، هر دو را جدا شناسایی کن.
 
-## تشخیص تکرارشونده
-هر روز، هر هفته، هر دوشنبه، شنبه و سه‌شنبه، هر ماه، پنجم هر ماه، هر سال، هر سه ماه، هفته‌ای سه مرتبه، هر دو هفته... را تشخیص بده. هر قسط/کلاس مستقل را به‌عنوان آیتم مستقل با recurrence مناسب بساز. تعداد دفعات را با روزهای مشخص اشتباه نگیر؛ روز دقیق را حدس نزن — اگر لازم است بپرس.
+## تشخیص تکرارشونده (با تاریخ شروع و پایان و روزهای زوج و فرد)
+- انواع recurrence پشتیبانی‌شده:
+  - "daily": هر روز
+  - "even_days": روزهای زوج هفته ایران = **شنبه، دوشنبه، چهارشنبه**
+  - "odd_days": روزهای فرد هفته ایران = **یکشنبه، سه‌شنبه، پنجشنبه**
+  - "weekly": هفتگی (یک روز مشخص در هفته)
+  - "monthly": ماهانه (با day_of_month برای روز مشخص ماه شمسی، مثلاً پنجم هر ماه → day_of_month: 5)
+  - "yearly": سالانه
+- تاریخ شروع و پایان تکرار:
+  - فیلد date تاریخ شروع است و فیلد اختیاری recurrence_end_date (فرمت YYYY-MM-DD میلادی) تاریخ پایان تکرار است.
+  - مثال: «از امروز تا هفته آینده هرروز ورزش کنم» → recurrence:"daily", date:todayISO, recurrence_end_date: <تاریخ ۷ روز بعد یا پایان هفته آینده>.
+  - مثال: «روزهای زوج تا آخر ماه باشگاه برم» → recurrence:"even_days", date:todayISO, recurrence_end_date:monthEndISO.
+  - مثال: «روزهای فرد ساعت ۱۸ کلاس زبان دارم» → recurrence:"odd_days", time:"18:00".
+هر قسط/کلاس مستقل را به‌عنوان آیتم مستقل با recurrence مناسب بساز. تعداد دفعات را با روزهای مشخص اشتباه نگیر؛ روز دقیق را حدس نزن — اگر لازم است بپرس.
 
 ## تشخیص قصد کاربر (۴ حالت)
 ۱. معرفی برنامه («فردا باید برم بانک») → برنامه پیشنهادی با needsConfirmation
@@ -91,8 +151,10 @@ const SYSTEM_PROMPT = `# System Prompt — دستیار هوشمند یادتو 
 - لحن عادی و روزمره → "medium"
 - لحن اختیاری یا سبک (مثلاً «اگه وقت شد»، «یه وقتی»، «اختیاری») → "low"
 
-## تاریخ و زمان
-تقویم شمسی است؛ همه تاریخ‌ها را با context جلالی به ISO میلادی تبدیل کن (امروز، فردا، پس‌فردا، آخر هفته، هفته آینده، شنبه آینده، اول ماه بعد، آخر ماه، ماه آینده). در صورت ابهام سؤال کن. حدس نزن.
+## تاریخ و زمان (شمسی، قمری و میلادی)
+تقویم اصلی شمسی است و تو به هر سه تقویم شمسی (todayJalali)، میلادی (todayGregorian / todayISO) و قمری (todayHijri) همراه با جدول دقیق شروع ماه‌های قمری آینده (upcomingHijriMonthStarts) و شروع ماه‌های میلادی آینده (upcomingGregorianMonthStarts) در context دسترسی داری.
+- اگر کاربر درباره تاریخ‌های قمری یا میلادی پرسید (مثلاً «اول رمضان کی هست؟»، «عید فطر کیه؟»، «امروز چندم قمریه؟»، «۱۵ مارس چندم اسفند میشه؟»)، دقیقاً با استفاده از جدول‌های upcomingHijriMonthStarts و upcomingGregorianMonthStarts (و محاسبه اختلاف روز از اول همان ماه) معادل دقیق شمسی، میلادی و قمری را اعلام کن و حدس نزن.
+- همه تاریخ‌ها را برای ثبت در intent به ISO میلادی (YYYY-MM-DD) تبدیل کن (امروز، فردا، پس‌فردا، آخر هفته، هفته آینده، شنبه آینده، اول ماه بعد، آخر ماه، ماه آینده، یا تاریخ‌های قمری/میلادی تبدیل‌شده).
 تو به ساعت و دقیقه لحظه‌ای گوشی کاربر در فیلدهای currentTime (فرمت 24 ساعته HH:mm)، currentHour و currentMinute دسترسی مستقیم داری؛ اگر کاربر زمان نسبی گفت (مثلاً «۲ ساعت بعد»، «نیم ساعت دیگه»، «۴۵ دقیقه دیگر»، «یک ساعت دیگه»)، ساعت دقیق را با جمع کردن آن به currentTime محاسبه و ثبت کن (و اگر از نیمه‌شب عبور کرد، تاریخ را به فردا منتقل کن). اگر کاربر پرسید «الان ساعت چنده؟»، دقیقاً بر اساس currentTime پاسخ بده.
 
 ## حافظه و اصلاحات
@@ -117,9 +179,9 @@ const SYSTEM_PROMPT = `# System Prompt — دستیار هوشمند یادتو 
 }
 
 ## انواع intent (فیلد action) — ابزارهای مدیر برنامه (دسترسی کامل به همه پارامترها)
-- create_task: { action:"create_task", title, description اختیاری, date:"YYYY-MM-DD" میلادی ISO, time:"HH:mm" اختیاری, duration اختیاری (دقیقه), priority:"low"|"medium"|"high" اختیاری, category:"work"|"personal"|"health"|"finance"|"education"|"social"|"other" اختیاری, reminder اختیاری (دقیقه قبل یا -1 برای بدون یادآور), recurrence:"none"|"daily"|"weekly"|"monthly"|"yearly", day_of_month اختیاری }
+- create_task: { action:"create_task", title, description اختیاری, date:"YYYY-MM-DD" میلادی ISO (تاریخ شروع), time:"HH:mm" اختیاری, duration اختیاری (دقیقه), priority:"low"|"medium"|"high" اختیاری, category:"work"|"personal"|"health"|"finance"|"education"|"social"|"other" اختیاری, reminder اختیاری (دقیقه قبل یا -1 برای بدون یادآور), recurrence:"none"|"daily"|"even_days"|"odd_days"|"weekly"|"monthly"|"yearly", recurrence_end_date:"YYYY-MM-DD" اختیاری (تاریخ پایان تکرار), day_of_month اختیاری }
 - create_event: { action:"create_event", title, description اختیاری, date:"YYYY-MM-DD", startTime:"HH:mm", endTime اختیاری, location اختیاری, category اختیاری, color اختیاری (hex), reminder اختیاری (دقیقه), recurrence اختیاری, day_of_month اختیاری }
-- update_task / reschedule_task: { action:"update_task", id یا title, title_new اختیاری, description اختیاری, date اختیاری, time اختیاری, duration اختیاری, priority:"low"|"medium"|"high" اختیاری, category اختیاری, reminder اختیاری, recurrence اختیاری }
+- update_task / reschedule_task: { action:"update_task", id یا title, title_new اختیاری, description اختیاری, date اختیاری, time اختیاری, duration اختیاری, priority:"low"|"medium"|"high" اختیاری, category اختیاری, reminder اختیاری, recurrence:"none"|"daily"|"even_days"|"odd_days"|"weekly"|"monthly"|"yearly" اختیاری, recurrence_end_date:"YYYY-MM-DD" اختیاری }
 - update_event / reschedule_event: { action:"update_event", id یا title, title_new اختیاری, description اختیاری, date اختیاری, startTime اختیاری, endTime اختیاری, location اختیاری, category اختیاری, color اختیاری, reminder اختیاری }
 - complete_task: { action:"complete_task", id یا title }
 - delete_task / delete_event: { action:"delete_task"|"delete_event", id یا title }
@@ -215,6 +277,9 @@ export async function callLLM(
   const currentHour = nowDevice.getHours();
   const currentMinute = nowDevice.getMinutes();
   const currentTime = `${String(currentHour).padStart(2, '0')}:${String(currentMinute).padStart(2, '0')}`;
+  const todayGreg = getGregorianForJalali(today);
+  const todayHijriObj = getHijriForDate(todayGreg.gy, todayGreg.gm, todayGreg.gd);
+  const { upcomingHijriMonthStarts, upcomingGregorianMonthStarts } = buildCalendarReferenceTables(today);
 
   const context = {
     userProfile: {
@@ -230,6 +295,8 @@ export async function callLLM(
     currentHour,
     currentMinute,
     todayJalali: formatJalali(today, 'full'),
+    todayGregorian: formatGregorian(todayGreg),
+    todayHijri: formatHijri(todayHijriObj),
     todayWeekday: getJalaliWeekdayName(today),
     todayISO,
     tomorrowJalali: formatJalali(tomorrow, 'long'),
@@ -242,7 +309,10 @@ export async function callLLM(
     nextWeekEnd: formatJalali(nextWeekEnd, 'long'),
     monthStart: formatJalali(monthStart, 'long'),
     monthEnd: formatJalali(monthEnd, 'long'),
+    monthEndISO,
     weekDates: weekDatesList,
+    upcomingHijriMonthStarts,
+    upcomingGregorianMonthStarts,
     todayHolidays: holidays
       .filter((h) => h.gregorianDate === todayISO)
       .map((h) => ({ title: h.title, isOfficialHoliday: h.isOfficialHoliday, description: h.description })),

@@ -171,7 +171,8 @@ function init_tables(): void {
             priority VARCHAR(10) DEFAULT 'medium',
             category VARCHAR(20) DEFAULT 'other',
             status VARCHAR(12) DEFAULT 'pending',
-            recurrence VARCHAR(10) DEFAULT 'none',
+            recurrence VARCHAR(16) DEFAULT 'none',
+            recurrence_end_date DATE NULL,
             day_of_month INT NULL,
             month_of_year INT NULL,
             reminder INT NULL,
@@ -291,6 +292,15 @@ function init_tables(): void {
             UNIQUE KEY uniq_notif_read (notification_id, user_id),
             INDEX idx_notif_reads_user (user_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS YADETO_ai_nudges (
+            id CHAR(36) PRIMARY KEY,
+            user_id CHAR(36) NOT NULL,
+            title VARCHAR(255) NOT NULL,
+            body TEXT NOT NULL,
+            target_page VARCHAR(32) NOT NULL DEFAULT 'home',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_ai_nudges_user_created (user_id, created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     ];
 
     foreach ($ddl as $sql) {
@@ -323,6 +333,15 @@ function init_tables(): void {
     if (!in_array('action_url', $notifCols)) {
         $pdo->exec("ALTER TABLE YADETO_notifications ADD COLUMN action_url VARCHAR(500) DEFAULT NULL AFTER action_label");
     }
+
+    // Add recurrence_end_date and widen recurrence column on existing calendar_tasks table
+    $calTaskCols = $pdo->query("SHOW COLUMNS FROM calendar_tasks")->fetchAll(PDO::FETCH_COLUMN);
+    if (!in_array('recurrence_end_date', $calTaskCols)) {
+        $pdo->exec("ALTER TABLE calendar_tasks ADD COLUMN recurrence_end_date DATE NULL AFTER recurrence");
+    }
+    try {
+        $pdo->exec("ALTER TABLE calendar_tasks MODIFY COLUMN recurrence VARCHAR(16) DEFAULT 'none'");
+    } catch (Exception $e) {}
     // Add Bazaar payment columns to existing plan_orders table if missing
     $bazaarOrderCols = [
         'payment_provider' => "ADD COLUMN payment_provider VARCHAR(20) DEFAULT 'zarinpal'",
@@ -1115,6 +1134,143 @@ try {
         json_out(['success' => true]);
     }
 
+    // ─── Proactive AI Agent Nudge (online motivational / follow-up) ──
+    if ($act === 'ai_agent_nudge') {
+        // Respect Iran daytime quiet hours (08:00 - 22:00 Asia/Tehran)
+        try {
+            $tehranNow = new DateTime('now', new DateTimeZone('Asia/Tehran'));
+        } catch (Exception $e) {
+            $tehranNow = new DateTime('now');
+        }
+        $hour = (int)$tehranNow->format('G');
+        $todayDate = $tehranNow->format('Y-m-d');
+        if ($hour < 8 || $hour >= 22) {
+            json_out(['nudge' => null, 'reason' => 'quiet_hours']);
+        }
+
+        // Rate-limit: at least 4 hours since last nudge & max 3 nudges per day
+        $lastStmt = db()->prepare("SELECT created_at FROM YADETO_ai_nudges WHERE user_id = ? ORDER BY created_at DESC LIMIT 1");
+        $lastStmt->execute([$uid]);
+        $lastRow = $lastStmt->fetch();
+        if ($lastRow && !empty($lastRow['created_at']) && (time() - strtotime($lastRow['created_at'])) < 4 * 3600) {
+            json_out(['nudge' => null, 'reason' => 'cooldown']);
+        }
+        $cntStmt = db()->prepare("SELECT COUNT(*) FROM YADETO_ai_nudges WHERE user_id = ? AND DATE(created_at) = ?");
+        $cntStmt->execute([$uid, date('Y-m-d')]);
+        if ((int)$cntStmt->fetchColumn() >= 3) {
+            json_out(['nudge' => null, 'reason' => 'daily_cap']);
+        }
+
+        // Gather user's real pending tasks & today events for personalized follow-up
+        $tStmt = db()->prepare("SELECT title, due_date, due_time, priority FROM calendar_tasks WHERE user_id = ? AND status = 'pending' AND due_date <= ? ORDER BY due_date ASC, due_time ASC LIMIT 6");
+        $tStmt->execute([$uid, $todayDate]);
+        $pendingTasks = $tStmt->fetchAll();
+
+        $eStmt = db()->prepare("SELECT title, start_time FROM calendar_events WHERE user_id = ? AND event_date = ? ORDER BY start_time ASC LIMIT 5");
+        $eStmt->execute([$uid, $todayDate]);
+        $todayEvents = $eStmt->fetchAll();
+
+        $firstName = trim(explode(' ', (string)($user['full_name'] ?? ''))[0] ?? '');
+        $period = $hour < 12 ? 'صبح' : ($hour < 17 ? 'ظهر' : 'عصر و شب');
+
+        $title = '';
+        $body = '';
+        $targetPage = count($pendingTasks) > 0 ? 'tasks' : (count($todayEvents) > 0 ? 'calendar' : 'assistant');
+
+        $s = get_settings();
+        $aiKey = trim((string)($s['ai_api_key'] ?? ''));
+        $aiUrl = rtrim($s['ai_api_url'] ?: 'https://ai.parspack.com/v1', '/');
+        $defaultModel = trim(explode(',', $s['ai_models'] ?? '')[0] ?? 'qwen/qwen3-32b');
+
+        if ($aiKey !== '') {
+            $taskLines = array_map(function ($t) {
+                return $t['title'] . (!empty($t['due_time']) ? ' (' . $t['due_time'] . ')' : '');
+            }, $pendingTasks);
+            $eventLines = array_map(function ($e) {
+                return $e['title'] . (!empty($e['start_time']) ? ' (' . $e['start_time'] . ')' : '');
+            }, $todayEvents);
+
+            $sys = "تو ایجنت هوشمند اپلیکیشن «یادتو» هستی. یک نوتیفیکیشن بسیار کوتاه، صمیمی، انگیزشی یا پیگیری برنامه به فارسی بنویس. فقط JSON معتبر با کلیدهای title (حداکثر ۳۵ کاراکتر)، body (حداکثر ۱۲۰ کاراکتر، ۱ تا ۲ جمله کوتاه) و target_page (یکی از: tasks, calendar, assistant, home) برگردان.";
+            $usr = "زمان: {$period}" . ($firstName ? " | نام کاربر: {$firstName}" : "")
+                . " | کارهای باز امروز/عقب‌افتاده: " . (count($taskLines) ? implode('، ', $taskLines) : 'ندارد')
+                . " | رویدادهای امروز: " . (count($eventLines) ? implode('، ', $eventLines) : 'ندارد')
+                . " | یک پیام کوتاه انگیزشی یا پیگیری محترمانه بساز.";
+
+            $res = http_post_json($aiUrl . '/chat/completions', [
+                'model' => $defaultModel,
+                'messages' => [
+                    ['role' => 'system', 'content' => $sys],
+                    ['role' => 'user', 'content' => $usr],
+                ],
+                'temperature' => 0.85,
+                'max_tokens' => 180,
+            ], ["Authorization: Bearer {$aiKey}"]);
+
+            $rawContent = $res['body']['choices'][0]['message']['content'] ?? '';
+            if (is_string($rawContent) && $rawContent !== '') {
+                $clean = trim(str_replace(['```json', '```'], '', $rawContent));
+                $sIdx = strpos($clean, '{');
+                $eIdx = strrpos($clean, '}');
+                if ($sIdx !== false && $eIdx !== false && $eIdx > $sIdx) {
+                    $parsed = json_decode(substr($clean, $sIdx, $eIdx - $sIdx + 1), true);
+                    if (is_array($parsed) && !empty($parsed['title']) && !empty($parsed['body'])) {
+                        $title = mb_substr(trim((string)$parsed['title']), 0, 80);
+                        $body = mb_substr(trim((string)$parsed['body']), 0, 240);
+                        $tp = trim((string)($parsed['target_page'] ?? $targetPage));
+                        if (in_array($tp, ['home', 'calendar', 'tasks', 'notes', 'assistant'], true)) {
+                            $targetPage = $tp;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Smart personalized fallback if AI API is unavailable
+        if ($title === '' || $body === '') {
+            $greet = $firstName ? "{$firstName} عزیز، " : '';
+            if (count($pendingTasks) > 0) {
+                $firstTask = $pendingTasks[0]['title'];
+                $title = 'پیگیری هوشمند یادتو ✨';
+                $body = "{$greet}هنوز «{$firstTask}» در لیست کارهایت منتظر است. یک قدم کوچک همین حالا، روزت را فوق‌العاده می‌کند!";
+                $targetPage = 'tasks';
+            } elseif (count($todayEvents) > 0) {
+                $firstEv = $todayEvents[0]['title'];
+                $title = 'یادآوری برنامه امروز 📅';
+                $body = "{$greet}امروز «{$firstEv}» را در تقویم داری. با آرامش و انرژی پیش برو، کنارت هستم!";
+                $targetPage = 'calendar';
+            } else {
+                $quotes = [
+                    ['شروع پرانرژی روز 🚀', "{$greet}هر قدم کوچک امروزت، تو را به هدف‌های بزرگ‌تر نزدیک‌تر می‌کند. برنامه امروزت را بچین!"],
+                    ['پیشنهاد یادتو ✨', "{$greet}بهترین راه برای آرامش ذهن، نوشتن کارهای مهم روز است. اگر برنامه‌ای داری به من بگو ثبتش کنم."],
+                    ['تو می‌تونی! 💪', "{$greet}موفقیت نتیجه قدم‌های کوچک و پیوسته است. امروز روی مهم‌ترین کارت تمرکز کن."],
+                ];
+                $pick = $quotes[array_rand($quotes)];
+                $title = $pick[0];
+                $body = $pick[1];
+                $targetPage = 'assistant';
+            }
+        }
+
+        $nudgeId = 'ai_' . gen_uuid();
+        $now = now_iso();
+        db()->prepare("INSERT INTO YADETO_ai_nudges (id, user_id, title, body, target_page, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+            ->execute([$nudgeId, $uid, $title, $body, $targetPage, $now]);
+
+        json_out([
+            'nudge' => [
+                'id' => $nudgeId,
+                'title' => $title,
+                'body' => $body,
+                'target_page' => $targetPage,
+                'action_label' => 'مشاهده در یادتو',
+                'action_url' => null,
+                'target_user_id' => $uid,
+                'expires_at' => null,
+                'created_at' => $now,
+            ],
+        ]);
+    }
+
     // ─── Profiles ─────────────────────────────────────────────
     // ─── Calendar sync (tasks) ────────────────────────────────
     if ($act === 'calendar_tasks_list') {
@@ -1127,18 +1283,20 @@ try {
         $id = (string)($t['id'] ?? '');
         if (!$id) json_error('شناسه نامعتبر', 400);
         $recurrence = $t['recurrence'] ?? 'none';
-        if (!in_array($recurrence, ['none','daily','weekly','monthly','yearly'], true)) $recurrence = 'none';
+        if (!in_array($recurrence, ['none','daily','weekly','monthly','yearly','even_days','odd_days'], true)) $recurrence = 'none';
+        $recurrenceEndDate = !empty($t['recurrence_end_date']) ? substr((string)$t['recurrence_end_date'], 0, 10) : null;
         $status = $t['status'] ?? 'pending';
         if (!in_array($status, ['pending','completed','skipped','cancelled'], true)) $status = 'pending';
         $priority = $t['priority'] ?? 'medium';
         if (!in_array($priority, ['low','medium','high'], true)) $priority = 'medium';
         $category = $t['category'] ?? 'other';
-        $stmt = db()->prepare("INSERT INTO calendar_tasks (id, user_id, title, description, due_date, due_time, duration, priority, category, status, recurrence, day_of_month, month_of_year, reminder, completed_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, NOW()), NOW())
+        $stmt = db()->prepare("INSERT INTO calendar_tasks (id, user_id, title, description, due_date, due_time, duration, priority, category, status, recurrence, recurrence_end_date, day_of_month, month_of_year, reminder, completed_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, NOW()), NOW())
             ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), due_date = VALUES(due_date),
               due_time = VALUES(due_time), duration = VALUES(duration), priority = VALUES(priority), category = VALUES(category),
-              status = VALUES(status), recurrence = VALUES(recurrence), day_of_month = VALUES(day_of_month),
-              month_of_year = VALUES(month_of_year), reminder = VALUES(reminder), completed_at = VALUES(completed_at), updated_at = NOW()");
+              status = VALUES(status), recurrence = VALUES(recurrence), recurrence_end_date = VALUES(recurrence_end_date),
+              day_of_month = VALUES(day_of_month), month_of_year = VALUES(month_of_year), reminder = VALUES(reminder),
+              completed_at = VALUES(completed_at), updated_at = NOW()");
         $stmt->execute([
             $id, $uid,
             mb_substr((string)($t['title'] ?? ''), 0, 255),
@@ -1146,7 +1304,7 @@ try {
             $t['due_date'] ?? date('Y-m-d'),
             $t['due_time'] ?? null,
             (int)($t['duration'] ?? 60),
-            $priority, $category, $status, $recurrence,
+            $priority, $category, $status, $recurrence, $recurrenceEndDate,
             $t['day_of_month'] ?? null,
             $t['month_of_year'] ?? null,
             $t['reminder'] ?? null,

@@ -384,6 +384,13 @@ public class YadetoStatusPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setAiNudgesEnabled(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        YadetoStatusHelper.saveAiNudgesEnabled(getContext(), enabled);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void showAdminNotification(PluginCall call) {
         String id = call.getString("id", "");
         String title = call.getString("title", "");

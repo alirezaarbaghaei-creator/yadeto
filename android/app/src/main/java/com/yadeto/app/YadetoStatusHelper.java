@@ -62,6 +62,8 @@ public final class YadetoStatusHelper {
     public static final String KEY_SHOWN_ADMIN_USER = "shownAdminNotifsUser";
     public static final String KEY_PENDING_ROUTE_PAGE = "pendingNotifTargetPage";
     public static final String KEY_PENDING_ROUTE_ID = "pendingNotifId";
+    public static final String KEY_AI_NUDGES_ENABLED = "aiNudgesEnabled";
+    public static final String KEY_LAST_NUDGE_POLL_MS = "lastNudgePollMs";
 
     private static final String TAG = "YadetoStatusHelper";
     private static final String CHANNEL_ID = "yadeto_daily_status";
@@ -701,6 +703,13 @@ public final class YadetoStatusHelper {
         }
     }
 
+    public static void saveAiNudgesEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AI_NUDGES_ENABLED, enabled)
+            .apply();
+    }
+
     public static void savePendingRoute(Context context, String targetPage, String notifId) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -930,6 +939,50 @@ public final class YadetoStatusHelper {
             Log.d(TAG, "pollAdminNotificationsSync skipped: " + e.getMessage());
         } finally {
             if (conn != null) conn.disconnect();
+        }
+
+        // Proactive AI Agent Nudge (throttled to at most once every 30 min client-side;
+        // server enforces 4-hour cooldown, quiet hours, and max 3/day)
+        boolean nudgesEnabled = prefs.getBoolean(KEY_AI_NUDGES_ENABLED, true);
+        long nowMs = System.currentTimeMillis();
+        long lastNudgeMs = prefs.getLong(KEY_LAST_NUDGE_POLL_MS, 0L);
+        if (nudgesEnabled && (nowMs - lastNudgeMs) >= 30L * 60L * 1000L) {
+            prefs.edit().putLong(KEY_LAST_NUDGE_POLL_MS, nowMs).apply();
+            HttpURLConnection nConn = null;
+            try {
+                nConn = (HttpURLConnection) new URL(apiUrl).openConnection();
+                nConn.setRequestMethod("POST");
+                nConn.setConnectTimeout(10000);
+                nConn.setReadTimeout(20000);
+                nConn.setDoOutput(true);
+                nConn.setRequestProperty("Content-Type", "application/json");
+                nConn.setRequestProperty("Authorization", "Bearer " + token);
+
+                byte[] nPayload = "{\"action\":\"ai_agent_nudge\"}".getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = nConn.getOutputStream()) {
+                    os.write(nPayload);
+                }
+
+                if (nConn.getResponseCode() == 200) {
+                    String nResp = readStreamUtf8(nConn.getInputStream());
+                    JSONObject root = new JSONObject(nResp);
+                    JSONObject nudge = root.optJSONObject("nudge");
+                    if (nudge != null) {
+                        String id = nudge.optString("id", "");
+                        String title = nudge.optString("title", "");
+                        String body = nudge.optString("body", "");
+                        String targetPage = nudge.optString("target_page", "home");
+                        String actionLabel = nudge.optString("action_label", "مشاهده در یادتو");
+                        if (!id.isEmpty() && !title.isEmpty() && !body.isEmpty()) {
+                            showAdminNotification(context, id, title, body, targetPage, actionLabel, "", userId);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.d(TAG, "ai_agent_nudge poll skipped: " + e.getMessage());
+            } finally {
+                if (nConn != null) nConn.disconnect();
+            }
         }
     }
 

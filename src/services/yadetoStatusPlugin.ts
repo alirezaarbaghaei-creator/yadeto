@@ -55,6 +55,7 @@ export interface YadetoStatusPluginApi {
   startSpeechListening: () => Promise<void>;
   stopSpeechListening: () => Promise<void>;
   setAuthContext: (opts: { apiUrl: string; token: string; userId: string }) => Promise<void>;
+  setAiNudgesEnabled: (opts: { enabled: boolean }) => Promise<void>;
   showAdminNotification: (opts: {
     id: string;
     title: string;
@@ -97,6 +98,7 @@ export function getYadetoStatusPlugin(): YadetoStatusPluginApi | null {
       startSpeechListening: () => raw.startSpeechListening(),
       stopSpeechListening: () => raw.stopSpeechListening(),
       setAuthContext: (opts) => raw.setAuthContext(opts),
+      setAiNudgesEnabled: (opts) => raw.setAiNudgesEnabled(opts),
       showAdminNotification: (opts) => raw.showAdminNotification(opts),
       consumePendingNotifRoute: () => raw.consumePendingNotifRoute(),
       addListener: (eventName, listenerFunc) => raw.addListener(eventName, listenerFunc),

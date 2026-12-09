@@ -399,6 +399,11 @@ export async function notificationsMarkReadApi(notificationId: string): Promise<
   await apiCall('notifications_mark_read', { notification_id: notificationId });
 }
 
+export async function aiAgentNudgeApi(): Promise<InAppNotification | null> {
+  const res = await apiCall('ai_agent_nudge');
+  return res?.nudge ? (res.nudge as InAppNotification) : null;
+}
+
 export async function adminNotificationsList(): Promise<AdminNotificationRow[]> {
   const res = await apiCall('admin_notifications_list');
   return Array.isArray(res) ? res : [];

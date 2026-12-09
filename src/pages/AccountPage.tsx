@@ -38,6 +38,8 @@ import { useAuthStore } from '@/store/authStore';
 import { usePlanStore } from '@/store/planStore';
 import { PLANS } from '@/data/plans';
 import * as api from '@/lib/api';
+import { getItem as getStoredItem, setItem as setStoredItem } from '@/lib/safeStorage';
+import { getYadetoStatusPlugin } from '@/services/yadetoStatusPlugin';
 
 const APP_VERSION_LABEL = '1.1';
 const APP_BUILD_NUMBER = '16';
@@ -65,6 +67,7 @@ export function AccountPage() {
   const [alarmSound, setAlarmSound] = useState<AlarmSoundId>(() => getSavedAlarmSound());
   const [vibration, setVibration] = useState<boolean>(() => getAlarmVibrationEnabled());
   const [stickyStatus, setStickyStatus] = useState<boolean>(() => isStickyStatusEnabled());
+  const [aiNudges, setAiNudges] = useState<boolean>(() => getStoredItem('YADETO_ai_nudges_enabled') !== '0');
 
   const aiLimit = getAiAssistantLimit();
   const templateLimit = getTemplateLimit();
@@ -371,6 +374,30 @@ export function AccountPage() {
             }`}
           >
             {stickyStatus ? 'فعال' : 'غیرفعال'}
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-surface/60 px-3.5 py-2.5">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-accent-600" />
+            <div>
+              <span className="block text-xs font-semibold text-slate-700">پیام‌های هوشمند و انگیزشی دستیار</span>
+              <span className="block text-[10px] text-slate-400">ارسال خودکار نوتیف انگیزشی و پیگیری کارها هنگام اتصال به اینترنت</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !aiNudges;
+              setAiNudges(next);
+              setStoredItem('YADETO_ai_nudges_enabled', next ? '1' : '0');
+              void getYadetoStatusPlugin()?.setAiNudgesEnabled?.({ enabled: next }).catch(() => {});
+            }}
+            className={`rounded-full px-3 py-1 text-[11px] font-bold transition-colors ${
+              aiNudges ? 'bg-accent-600 text-white' : 'bg-slate-200 text-slate-600'
+            }`}
+          >
+            {aiNudges ? 'فعال' : 'غیرفعال'}
           </button>
         </div>
       </div>

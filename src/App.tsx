@@ -33,6 +33,7 @@ import { installDiagnostics } from '@/services/diagnostics';
 import { isNativeApp } from '@/lib/capacitor';
 import { getYadetoStatusPlugin } from '@/services/yadetoStatusPlugin';
 import {
+  aiAgentNudgeApi,
   getStoredApiUrl,
   getStoredToken,
   notificationsFetchApi,
@@ -109,6 +110,30 @@ function AppShell() {
           }
         }
       }
+
+      // Proactive AI Agent Nudge when online and enabled (client throttled to 30m; server enforces 4h cooldown)
+      const nudgesEnabled = getStoredItem('YADETO_ai_nudges_enabled') !== '0';
+      if (nudgesEnabled && (typeof navigator === 'undefined' || navigator.onLine)) {
+        const lastCheck = Number(getStoredItem('YADETO_last_ai_nudge_check') || '0');
+        if (Date.now() - lastCheck >= 30 * 60 * 1000) {
+          setStoredItem('YADETO_last_ai_nudge_check', String(Date.now()));
+          const nudge = await aiAgentNudgeApi().catch(() => null);
+          if (nudge) {
+            if (isNativeApp()) {
+              void getYadetoStatusPlugin()?.showAdminNotification?.({
+                id: nudge.id,
+                title: nudge.title,
+                body: nudge.body,
+                targetPage: nudge.target_page || 'home',
+                actionLabel: nudge.action_label || 'مشاهده در یادتو',
+                userId: authState.user?.id ?? '',
+              }).catch(() => {});
+            } else {
+              setInAppNotifs((prev) => (prev.some((x) => x.id === nudge.id) ? prev : [nudge, ...prev]));
+            }
+          }
+        }
+      }
     } catch {
       // Offline or session expired: ignore silently
     }
@@ -122,6 +147,9 @@ function AppShell() {
         apiUrl: getStoredApiUrl(),
         token: session && uid ? token : '',
         userId: session && uid ? uid : '',
+      }).catch(() => {});
+      void getYadetoStatusPlugin()?.setAiNudgesEnabled?.({
+        enabled: getStoredItem('YADETO_ai_nudges_enabled') !== '0',
       }).catch(() => {});
     }
 
