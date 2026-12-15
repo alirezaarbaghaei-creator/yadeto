@@ -584,16 +584,13 @@ public class CafeBazaarBillingPlugin extends Plugin {
                 return;
             }
 
-            // FIX (pay): reject a purchase payload that is not signed by CafeBazaar
-            // before it can be treated as a successful purchase. Server-side verification
-            // through the Developer API stays the authoritative check; this is the local
-            // integrity gate.
-            if (!verifyPurchaseSignature(purchaseData, dataSignature)) {
-                logE("rejecting purchase: invalid signature");
-                call.reject("امضای خرید نامعتبر است. لطفاً با پشتیبانی تماس بگیرید.");
-                pendingPurchaseCall = null;
-                pendingProductId = null;
-                return;
+            // Log local RSA signature check for diagnostics, but DO NOT block the purchase
+            // client-side: CafeBazaar's authoritative verification runs server-side via
+            // Developer API v2 (`bazaar_purchase_verify`), so a rotated/sandbox RSA key
+            // must never discard a legitimate paid purchaseToken.
+            boolean sigValid = verifyPurchaseSignature(purchaseData, dataSignature);
+            if (!sigValid) {
+                logW("local RSA signature check did not match embedded key — deferring authoritative validation to server-side CafeBazaar Developer API");
             }
 
             try {
@@ -606,6 +603,7 @@ public class CafeBazaarBillingPlugin extends Plugin {
                 ret.put("purchaseTime", purchaseJson.optLong("purchaseTime", 0));
                 ret.put("purchaseState", purchaseJson.optInt("purchaseState", 0));
                 ret.put("dataSignature", dataSignature != null ? dataSignature : "");
+                ret.put("signatureVerified", sigValid);
                 log("purchase successful, resolving with purchase data");
                 call.resolve(ret);
             } catch (Exception e) {
@@ -714,9 +712,10 @@ public class CafeBazaarBillingPlugin extends Plugin {
                                 ? signatureList.get(i) : null;
                             item.put("dataSignature", itemSignature != null ? itemSignature : "");
 
-                            if (!verifyPurchaseSignature(purchaseDataList.get(i), itemSignature)) {
-                                logW("skipping purchase item " + i + " (" + itemType + "): invalid signature");
-                                continue;
+                            boolean sigValid = verifyPurchaseSignature(purchaseDataList.get(i), itemSignature);
+                            item.put("signatureVerified", sigValid);
+                            if (!sigValid) {
+                                logW("purchase item " + i + " (" + itemType + "): local RSA mismatch — deferring to server-side verification");
                             }
                             purchases.put(item);
                         } catch (Exception e) {
