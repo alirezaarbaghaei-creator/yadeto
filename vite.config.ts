@@ -15,6 +15,10 @@ export default defineConfig({
     exclude: ['lucide-react'],
   },
   build: {
+    target: 'es2020',
+    minify: 'esbuild',
+    cssMinify: true,
+    modulePreload: { polyfill: false },
     reportCompressedSize: false,
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
