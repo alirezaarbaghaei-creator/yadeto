@@ -249,6 +249,7 @@ export interface AdminSettings {
   ai_api_url: string;
   ai_api_key: string;
   ai_models: string;
+  web_search_api_key?: string;
   zarinpal_merchant_id: string;
   zarinpal_sandbox: boolean;
   bazaar_client_id: string;
@@ -399,8 +400,8 @@ export async function notificationsMarkReadApi(notificationId: string): Promise<
   await apiCall('notifications_mark_read', { notification_id: notificationId });
 }
 
-export async function aiAgentNudgeApi(): Promise<InAppNotification | null> {
-  const res = await apiCall('ai_agent_nudge');
+export async function aiAgentNudgeApi(opts?: { includeLatest?: boolean }): Promise<InAppNotification | null> {
+  const res = await apiCall('ai_agent_nudge', opts?.includeLatest ? { include_latest: true } : undefined);
   return res?.nudge ? (res.nudge as InAppNotification) : null;
 }
 

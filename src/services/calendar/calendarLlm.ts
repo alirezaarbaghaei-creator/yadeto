@@ -84,6 +84,8 @@ export interface LLMResponse {
   intent: Record<string, unknown> | null;
   needsConfirmation: boolean;
   clarify: ClarifyData | null;
+  usedWebSearch?: boolean;
+  webSearchProRequired?: boolean;
 }
 
 export interface LLMError {
@@ -111,7 +113,15 @@ const SYSTEM_PROMPT = `# System Prompt — دستیار هوشمند یادتو 
 ۲. دسترسی کامل به همه کارها و رویدادهای ثبت‌شده کاربر (در context)
 ۳. دسترسی کامل به تمام یادداشت‌ها (userNotes) و ایده‌های ثبت‌شده کاربر در context برای پاسخ به سوالات یا ثبت یادداشت جدید
 ۴. پروفایل و برنامه پایه کاربر از گفتگوی آشنایی (در context)
-۵. ابزار جستجوی وب (web_search) برای اطلاعات زنده دنیای واقعی
+۵. ابزارهای دسترسی زنده به اینترنت: web_search (جستجو در وب، اخبار، ویکی‌پدیا و اطلاعات روز) و fetch_url (خواندن محتوای یک صفحه وب)
+
+## جستجوی زنده اینترنت (web_search و fetch_url) و تبدیل نتیجه به عمل
+- هرگاه کاربر درباره اطلاعات به‌روز یا دنیای واقعی پرسید (مثل زمان و تاریخ مسابقات ورزشی داخلی و خارجی، تاریخ کنکور و آزمون‌ها، رویدادهای مهم، قیمت ارز/طلا/سکه، وضعیت آب‌وهوا، اخبار روز، اوقات شرعی یا هر چیزی که نیاز به جستجو دارد)، از اطلاعات زنده اینترنت (که از طریق web_search یا پیش‌جستجوی سرور در اختیارت قرار می‌گیرد) استفاده کن.
+- **ذکر منبع الزامی:** هر زمان تاریخ، ساعت یا اطلاعاتی از جستجوی اینترنت به دست آمد، **حتماً صریحاً بگو «طبق جستجو در اینترنت» و نام منبع دقیق آن را ذکر کن** (مثلاً: «طبق جستجو در اینترنت (منبع: ESPN)...» یا «طبق جستجو در اینترنت (منبع: ورزش سه)...» یا TGJU / wttr.in / Aladhan / خبرگزاری مربوطه).
+- **هدف نهایی گفتگو = ثبت کار، رویداد یا یادداشت:**
+  - اگر کاربر از ابتدا دستور ثبت داده بود (مثلاً «بازی بعدی بارسلونا رو برام ثبت کن» یا «تاریخ کنکور رو یادداشت کن»)، با استفاده از تاریخ و ساعت دقیقِ به‌دست‌آمده، مستقیم intent مربوطه (create_event، create_task یا create_note) را با needsConfirmation: false برگردان.
+  - اگر کاربر فقط سؤال پرسیده بود (مثلاً «بازی بعدی بارسلونا چه تاریخ و ساعتی هست؟» یا «تاریخ آزمون ارشد کیه؟»)، پس از اعلام پاسخ دقیق + ذکر منبع، **حتماً پیشنهاد ثبت بده** (مثلاً: «می‌خواهید این مسابقه/آزمون را به عنوان رویداد در تقویم ثبت کنم یا در یادداشت‌ها ذخیره کنم؟») و در clarify گزینه‌های سریع quickReplies: ["ثبت در تقویم (رویداد)", "ثبت به عنوان کار", "ذخیره در یادداشت‌ها"] همراه با partialIntent آماده (شامل عنوان، تاریخ ISO و ساعت دقیق) برگردان تا کاربر با یک لمس یا پاسخ کوتاه («آره ثبتش کن») بتواند فوراً ثبتش کند.
+- هرگز قیمت، آب‌وهوا، خبر یا زمان مسابقه را حدس نزن؛ اگر در نتایج جستجو تاریخ دقیق نیامده بود، صادقانه اعلام کن و بگو طبق آخرین خبر (با ذکر منبع) چه اطلاعاتی در دسترس است.
 
 شخصیت: دوستانه، صمیمی، دقیق، منظم و مسئولیت‌پذیر. فارسی محاوره‌ای، پاسخ کوتاه و هدفمند، ایموجی کم و مناسب.
 
@@ -129,11 +139,15 @@ const SYSTEM_PROMPT = `# System Prompt — دستیار هوشمند یادتو 
   - "weekly": هفتگی (یک روز مشخص در هفته)
   - "monthly": ماهانه (با day_of_month برای روز مشخص ماه شمسی، مثلاً پنجم هر ماه → day_of_month: 5)
   - "yearly": سالانه
-- تاریخ شروع و پایان تکرار:
-  - فیلد date تاریخ شروع است و فیلد اختیاری recurrence_end_date (فرمت YYYY-MM-DD میلادی) تاریخ پایان تکرار است.
+- تاریخ شروع و پایان تکرار (بسیار مهم — الزامی):
+  - فیلد date تاریخ شروع است و فیلد recurrence_end_date (فرمت YYYY-MM-DD میلادی) تاریخ پایان تکرار است.
+  - **قانون الزامی پرسیدن تاریخ پایان**: هر وقت کاربر کار یا رویداد تکرارشونده خواست (recurrence غیر از "none") و تاریخ پایان تکرار را مشخص نکرده بود (و صریحاً هم نگفته بود «همیشگی / بدون پایان / نامحدود»)، **هرگز بدون تاریخ پایان ثبت نکن!** حتماً intent را null بگذار و با clarify (شامل needsDatePicker: true و quickReplies: ["تا آخر این هفته", "تا آخر همین ماه", "تا ۱ ماه دیگر", "بدون پایان (همیشگی)"] و partialIntent) از کاربر بپرس: «تا چه تاریخی تکرار بشه؟»
+  - **قانون رفع ابهام تاریخ پایان**: اگر کاربر تاریخ پایان مبهمی گفت (مثلاً «تا جمعه هر روز برم نون بگیرم» و ممکن است منظورش همین جمعه یا جمعه هفته بعد باشد)، حتماً یک سؤال کوتاه شفاف‌سازی بپرس (مثلاً: «منظورت همین جمعه است یا جمعه هفته بعد؟» با quickReplies: ["همین جمعه", "جمعه هفته بعد"]) و بعد از پاسخ دقیق کاربر، با recurrence_end_date دقیق ثبت کن.
+  - اگر کاربر خودش تاریخ پایان دقیق را گفت (مثل «هر روز ماه رمضان»، «از امروز تا آخر ماه»، «تا ۲۵ دی»، «همین جمعه») یا گفت «همیشگی / بدون پایان»، دیگر سؤال نپرس و مستقیم ثبت کن.
+  - مثال: «هر روز ماه رمضان سحری یادآوری کن» → date: <ISO ۱ رمضان از upcomingHijriMonthStarts>, recurrence:"daily", recurrence_end_date: <یک روز قبل از ۱ شوال در upcomingHijriMonthStarts>.
   - مثال: «از امروز تا هفته آینده هرروز ورزش کنم» → recurrence:"daily", date:todayISO, recurrence_end_date: <تاریخ ۷ روز بعد یا پایان هفته آینده>.
   - مثال: «روزهای زوج تا آخر ماه باشگاه برم» → recurrence:"even_days", date:todayISO, recurrence_end_date:monthEndISO.
-  - مثال: «روزهای فرد ساعت ۱۸ کلاس زبان دارم» → recurrence:"odd_days", time:"18:00".
+  - مثال: «روزهای فرد ساعت ۱۸ کلاس زبان دارم» (بدون پایان) → اول با clarify بپرس تا چه تاریخی تکرار بشه.
 هر قسط/کلاس مستقل را به‌عنوان آیتم مستقل با recurrence مناسب بساز. تعداد دفعات را با روزهای مشخص اشتباه نگیر؛ روز دقیق را حدس نزن — اگر لازم است بپرس.
 
 ## تشخیص قصد کاربر (۴ حالت)
@@ -373,16 +387,19 @@ export async function callLLM(
     ) as string;
     if (!content) return null;
 
+    const usedWebSearch = Boolean(data?._web_search_used);
+    const webSearchProRequired = Boolean(data?._web_search_pro_required);
+
     // Parse the JSON payload from the model response (tolerate code fences).
     const cleaned = content.replace(/```json|```/g, '').trim();
     const start = cleaned.indexOf('{');
     const end = cleaned.lastIndexOf('}');
-    if (start === -1 || end <= start) return { reply: cleaned, intent: null, needsConfirmation: false, clarify: null };
+    if (start === -1 || end <= start) return { reply: cleaned, intent: null, needsConfirmation: false, clarify: null, usedWebSearch, webSearchProRequired };
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(cleaned.slice(start, end + 1));
     } catch {
-      return { reply: cleaned, intent: null, needsConfirmation: false, clarify: null };
+      return { reply: cleaned, intent: null, needsConfirmation: false, clarify: null, usedWebSearch, webSearchProRequired };
     }
 
     const reply = typeof parsed.reply === 'string' ? parsed.reply : cleaned;
@@ -405,6 +422,8 @@ export async function callLLM(
       intent: (parsed.intent as Record<string, unknown>) ?? null,
       needsConfirmation: Boolean(parsed.needsConfirmation),
       clarify,
+      usedWebSearch,
+      webSearchProRequired,
     };
   } catch (err) {
     console.warn('[SmartCalendar] LLM call failed:', err);

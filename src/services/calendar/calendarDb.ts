@@ -95,6 +95,7 @@ function eventToRow(e: CalendarEvent): Record<string, unknown> {
     color: e.color,
     reminder: e.reminder ?? null,
     recurrence: e.recurrence ?? 'none',
+    recurrence_end_date: e.recurrenceEndDate ?? null,
     created_at: e.createdAt,
     updated_at: nowISO(),
   };
@@ -113,6 +114,7 @@ function rowToEvent(row: Record<string, unknown>): CalendarEvent {
     color: (row.color as string) ?? '#4f46e5',
     reminder: (row.reminder as number) ?? undefined,
     recurrence: (row.recurrence as CalendarEvent['recurrence']) ?? 'none',
+    recurrenceEndDate: ((row.recurrence_end_date ?? row.recurrenceEndDate) as string) ?? undefined,
     createdAt: (row.created_at as string) ?? nowISO(),
     userId: (row.user_id as string) ?? 'local',
   };
@@ -176,6 +178,7 @@ export const calendarDb = {
       category: input.category ?? 'other',
       status: input.status ?? 'pending',
       recurrence: input.recurrence ?? 'none',
+      recurrenceEndDate: input.recurrenceEndDate,
       dayOfMonth: input.dayOfMonth,
       monthOfYear: input.monthOfYear,
       reminder: input.reminder ?? -1,
@@ -232,6 +235,7 @@ export const calendarDb = {
       color: input.color ?? '#4f46e5',
       reminder: input.reminder ?? -1,
       recurrence: input.recurrence ?? 'none',
+      recurrenceEndDate: input.recurrenceEndDate,
       createdAt: nowISO(),
       userId: input.userId ?? 'local',
     };

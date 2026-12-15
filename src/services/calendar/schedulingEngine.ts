@@ -39,15 +39,19 @@ function minutesToTime(minutes: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
+function isoDay(raw?: string | null): string {
+  return raw ? raw.slice(0, 10) : '';
+}
+
 function getEventsForDate(events: CalendarEvent[], gregorianDate: string): CalendarEvent[] {
-  return events
-    .filter((e) => e.date === gregorianDate)
-    .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
+  return getVisibleEventsForDate(events, gregorianDate).sort(
+    (a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime),
+  );
 }
 
 function getPendingTasksForDate(tasks: Task[], gregorianDate: string): Task[] {
-  return tasks
-    .filter((t) => t.dueDate === gregorianDate && t.status === 'pending' && t.dueTime)
+  return getVisibleTasksForDate(tasks, gregorianDate)
+    .filter((t) => t.status === 'pending' && t.dueTime)
     .sort((a, b) => timeToMinutes(a.dueTime!) - timeToMinutes(b.dueTime!));
 }
 
@@ -159,9 +163,9 @@ export function getTodaySchedule(
   tasks: Task[],
   workStart: string,
   workEnd: string,
+  targetISO?: string,
 ): { items: ScheduleItem[]; freeMinutes: number } {
-  const today = getTodayJalali();
-  const gregorianDate = dateToGregorianISO(today);
+  const gregorianDate = targetISO ? isoDay(targetISO) : dateToGregorianISO(getTodayJalali());
   const items: ScheduleItem[] = [];
 
   for (const event of getEventsForDate(events, gregorianDate)) {
@@ -220,52 +224,76 @@ import type { RecurrenceType } from '@/types/calendar';
  * Returns the task (same id/fields) when it recurs on the target date,
  * or null when it doesn't.
  */
+function matchesRecurrenceOnDate(
+  startIsoRaw: string,
+  recurrence: RecurrenceType | undefined,
+  endIsoRaw: string | undefined,
+  dayOfMonth: number | undefined,
+  targetIsoRaw: string,
+): boolean {
+  const startIso = isoDay(startIsoRaw);
+  const targetIso = isoDay(targetIsoRaw);
+  const endIso = isoDay(endIsoRaw);
+
+  if (!startIso || !targetIso) return false;
+  if (!recurrence || recurrence === 'none') {
+    return targetIso === startIso;
+  }
+  if (targetIso < startIso) return false;
+  if (endIso && targetIso > endIso) return false;
+
+  const target = new Date(targetIso + 'T00:00:00');
+  const jsDow = target.getDay(); // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
+
+  if (recurrence === 'even_days') {
+    // Persian even days: Saturday (6), Monday (1), Wednesday (3)
+    return jsDow === 6 || jsDow === 1 || jsDow === 3;
+  }
+  if (recurrence === 'odd_days') {
+    // Persian odd days: Sunday (0), Tuesday (2), Thursday (4)
+    return jsDow === 0 || jsDow === 2 || jsDow === 4;
+  }
+
+  if (targetIso === startIso) return true;
+
+  const diffDays = Math.round(
+    (target.getTime() - new Date(startIso + 'T00:00:00').getTime()) / 86400000,
+  );
+
+  switch (recurrence) {
+    case 'daily':
+      return true;
+    case 'weekly':
+      return diffDays % 7 === 0;
+    case 'monthly': {
+      const targetJ = isoToJalali(targetIso);
+      const expectedDay = dayOfMonth ?? isoToJalali(startIso).day;
+      return targetJ.day === expectedDay;
+    }
+    case 'yearly': {
+      const originJ = isoToJalali(startIso);
+      const targetJ = isoToJalali(targetIso);
+      return originJ.month === targetJ.month && originJ.day === targetJ.day;
+    }
+    default:
+      return false;
+  }
+}
+
 export function expandRecurringTask(
   task: Task,
   targetISO: string,
 ): Task | null {
   if (task.recurrence === 'none' || task.recurrence === undefined) return null;
-  if (targetISO < task.dueDate) return null;
-  if (task.recurrenceEndDate && targetISO > task.recurrenceEndDate) return null;
-
-  const target = new Date(targetISO + 'T00:00:00');
-  const jsDow = target.getDay(); // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
-
-  if (task.recurrence === 'even_days') {
-    // Persian even days: Saturday (6), Monday (1), Wednesday (3)
-    return jsDow === 6 || jsDow === 1 || jsDow === 3 ? task : null;
-  }
-  if (task.recurrence === 'odd_days') {
-    // Persian odd days: Sunday (0), Tuesday (2), Thursday (4)
-    return jsDow === 0 || jsDow === 2 || jsDow === 4 ? task : null;
-  }
-
-  if (targetISO === task.dueDate) return task;
-
-  const diffDays = Math.round(
-    (target.getTime() - new Date(task.dueDate + 'T00:00:00').getTime()) / 86400000,
-  );
-  const t = new Date(task.dueDate + 'T00:00:00');
-
-  switch (task.recurrence) {
-    case 'daily':
-      return task;
-    case 'weekly':
-      return diffDays % 7 === 0 ? task : null;
-    case 'monthly': {
-      // Match Jalali day-of-month (preferred for Persian calendar)
-      const targetJ = isoToJalali(targetISO);
-      const expectedDay = task.dayOfMonth ?? isoToJalali(task.dueDate).day;
-      return targetJ.day === expectedDay ? task : null;
-    }
-    case 'yearly': {
-      const originJ = isoToJalali(task.dueDate);
-      const targetJ = isoToJalali(targetISO);
-      return originJ.month === targetJ.month && originJ.day === targetJ.day ? task : null;
-    }
-    default:
-      return null;
-  }
+  return matchesRecurrenceOnDate(
+    task.dueDate,
+    task.recurrence,
+    task.recurrenceEndDate,
+    task.dayOfMonth,
+    targetISO,
+  )
+    ? task
+    : null;
 }
 
 /** All tasks visible on targetISO: real items + recurring virtual instances. */
@@ -273,16 +301,19 @@ export function getVisibleTasksForDate(
   allTasks: Task[],
   targetISO: string,
 ): Task[] {
-  const real = allTasks.filter((t) => {
-    if (t.dueDate !== targetISO) return false;
-    if (t.recurrence === 'even_days' || t.recurrence === 'odd_days') {
-      return expandRecurringTask(t, targetISO) !== null;
-    }
-    return true;
-  });
-  const recurring = allTasks
-    .filter((t) => t.dueDate !== targetISO)
-    .map((t) => expandRecurringTask(t, targetISO))
-    .filter((t): t is Task => t !== null);
-  return [...real, ...recurring];
+  const tIso = isoDay(targetISO);
+  return allTasks.filter((t) =>
+    matchesRecurrenceOnDate(t.dueDate, t.recurrence, t.recurrenceEndDate, t.dayOfMonth, tIso),
+  );
+}
+
+/** All events visible on targetISO: real events + recurring virtual instances. */
+export function getVisibleEventsForDate(
+  allEvents: CalendarEvent[],
+  targetISO: string,
+): CalendarEvent[] {
+  const tIso = isoDay(targetISO);
+  return allEvents.filter((e) =>
+    matchesRecurrenceOnDate(e.date, e.recurrence, e.recurrenceEndDate, undefined, tIso),
+  );
 }

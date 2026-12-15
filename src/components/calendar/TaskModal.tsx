@@ -4,7 +4,7 @@ import { X, Calendar as CalendarIcon, CalendarPlus, BellRing } from 'lucide-reac
 import type { Task, Priority, TaskCategory, RecurrenceType, MJalaliDate } from '@/types/calendar';
 import { MiniCalendar, toISO } from './MiniCalendar';
 import { TimePicker } from './TimePicker';
-import { getTodayJalali, isoDateToJalali, formatJalali } from '@/utils/jalaliDate';
+import { addJalaliDays, getTodayJalali, isoDateToJalali, formatJalali } from '@/utils/jalaliDate';
 import { scheduleTaskReminder, requestNotificationPermissions } from '@/services/calendar/notifications';
 
 interface TaskModalProps {
@@ -54,6 +54,10 @@ const REMINDER_OPTIONS: { value: number; label: string }[] = [
 export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModalProps) {
   const [title, setTitle] = useState('');
   const [selectedJalali, setSelectedJalali] = useState<MJalaliDate>(getTodayJalali());
+  const [startCalView, setStartCalView] = useState<MJalaliDate>(() => ({
+    ...getTodayJalali(),
+    day: 1,
+  }));
   const [hasTime, setHasTime] = useState(false);
   const [time, setTime] = useState('10:00');
   const [endTime, setEndTime] = useState('11:00');
@@ -62,6 +66,10 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
   const [recurrence, setRecurrence] = useState<RecurrenceType>('none');
   const [hasEndDate, setHasEndDate] = useState(false);
   const [endJalali, setEndJalali] = useState<MJalaliDate>(getTodayJalali());
+  const [endCalView, setEndCalView] = useState<MJalaliDate>(() => ({
+    ...getTodayJalali(),
+    day: 1,
+  }));
   const [showEndCalendar, setShowEndCalendar] = useState(false);
   const [reminder, setReminder] = useState<number>(-1);
   const [showCalendar, setShowCalendar] = useState(false);
@@ -72,6 +80,7 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
     const dateStr = task?.dueDate || defaultDate || '';
     const startJ = dateStr ? isoDateToJalali(dateStr) : getTodayJalali();
     setSelectedJalali(startJ);
+    setStartCalView({ year: startJ.year, month: startJ.month, day: 1 });
     if (task?.dueTime) {
       setTime(task.dueTime);
       setHasTime(true);
@@ -84,11 +93,15 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
     setCategory(task?.category || 'other');
     setRecurrence(task?.recurrence || 'none');
     if (task?.recurrenceEndDate) {
+      const endJ = isoDateToJalali(task.recurrenceEndDate);
       setHasEndDate(true);
-      setEndJalali(isoDateToJalali(task.recurrenceEndDate));
+      setEndJalali(endJ);
+      setEndCalView({ year: endJ.year, month: endJ.month, day: 1 });
     } else {
+      const defaultEnd = addJalaliDays(startJ, 7);
       setHasEndDate(false);
-      setEndJalali(startJ);
+      setEndJalali(defaultEnd);
+      setEndCalView({ year: defaultEnd.year, month: defaultEnd.month, day: 1 });
     }
     setShowEndCalendar(false);
     setReminder(task?.reminder ?? -1);
@@ -100,8 +113,11 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
   const handleSave = () => {
     if (!title.trim()) return;
     const dueDate = toISO(selectedJalali);
-    const recurrenceEndDate =
-      recurrence !== 'none' && hasEndDate ? toISO(endJalali) : undefined;
+    let recurrenceEndDate: string | undefined;
+    if (recurrence !== 'none' && hasEndDate) {
+      const rawEndIso = toISO(endJalali);
+      recurrenceEndDate = rawEndIso >= dueDate ? rawEndIso : dueDate;
+    }
     const dueTime = hasTime ? time : undefined;
     if (dueTime && reminder >= 0) {
       void requestNotificationPermissions();
@@ -175,14 +191,20 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
             {showCalendar && (
               <div className="mt-2">
                 <MiniCalendar
-                  view={{ year: selectedJalali.year, month: selectedJalali.month, day: 1 }}
+                  view={startCalView}
                   selected={selectedJalali}
                   onSelect={(d) => {
                     setSelectedJalali(d);
+                    setStartCalView({ year: d.year, month: d.month, day: 1 });
+                    if (toISO(endJalali) < toISO(d)) {
+                      const nextEnd = addJalaliDays(d, 7);
+                      setEndJalali(nextEnd);
+                      setEndCalView({ year: nextEnd.year, month: nextEnd.month, day: 1 });
+                    }
                     setShowCalendar(false);
                   }}
                   onNavigate={(dir) => {
-                    setSelectedJalali((prev) => {
+                    setStartCalView((prev) => {
                       let month = prev.month + dir;
                       let year = prev.year;
                       if (month < 1) {
@@ -276,8 +298,16 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
                   <button
                     type="button"
                     onClick={() => {
-                      setHasEndDate((v) => !v);
-                      setShowEndCalendar(false);
+                      setHasEndDate((v) => {
+                        const next = !v;
+                        if (next && toISO(endJalali) <= toISO(selectedJalali)) {
+                          const suggested = addJalaliDays(selectedJalali, 7);
+                          setEndJalali(suggested);
+                          setEndCalView({ year: suggested.year, month: suggested.month, day: 1 });
+                        }
+                        setShowEndCalendar(next);
+                        return next;
+                      });
                     }}
                     className={`rounded-full border px-3 py-1 text-[11px] transition-all ${
                       hasEndDate
@@ -304,14 +334,15 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
                     {showEndCalendar && (
                       <div className="mt-2">
                         <MiniCalendar
-                          view={{ year: endJalali.year, month: endJalali.month, day: 1 }}
+                          view={endCalView}
                           selected={endJalali}
                           onSelect={(d) => {
                             setEndJalali(d);
+                            setEndCalView({ year: d.year, month: d.month, day: 1 });
                             setShowEndCalendar(false);
                           }}
                           onNavigate={(dir) => {
-                            setEndJalali((prev) => {
+                            setEndCalView((prev) => {
                               let month = prev.month + dir;
                               let year = prev.year;
                               if (month < 1) {
@@ -327,6 +358,9 @@ export function TaskModal({ open, onClose, onSave, task, defaultDate }: TaskModa
                         />
                       </div>
                     )}
+                    <p className="mt-1.5 text-[11px] text-slate-500">
+                      بازه تکرار: از {formatJalali(selectedJalali, 'long')} تا {formatJalali(endJalali, 'long')}
+                    </p>
                   </div>
                 )}
               </div>

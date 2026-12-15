@@ -59,6 +59,8 @@ interface ChatMessage {
   actions?: { label: string; type: 'confirm' | 'cancel' }[];
   clarify?: ClarifyData | null;
   offlineFallback?: boolean;
+  usedWebSearch?: boolean;
+  webSearchProRequired?: boolean;
 }
 
 let messageCounter = Date.now();
@@ -412,6 +414,10 @@ export function AssistantPage() {
           (intentData.recurrence_end_date as string) ||
           (intentData.recurrenceEndDate as string) ||
           (intentData.end_date as string) ||
+          (intentData.endDate as string) ||
+          (intentData.until as string) ||
+          (intentData.to_date as string) ||
+          (intentData.toDate as string) ||
           '';
         const recurrenceEndDate =
           recurrence !== 'none' && rawEnd ? (intentDateToISO(rawEnd) ?? undefined) : undefined;
@@ -431,8 +437,18 @@ export function AssistantPage() {
           dayOfMonth,
           reminder,
         });
-        if (task && task.dueTime && reminder >= 0) {
-          await scheduleTaskReminder(task.title, task.dueDate, task.dueTime, reminder);
+        const verifiedTask = task
+          ? useCalendarStore.getState().tasks.find((t) => t.id === task.id)
+          : undefined;
+        if (!verifiedTask) {
+          pushMessage({
+            role: 'assistant',
+            content: `⚠️ خطا در ثبت کار «${title}». لطفاً دوباره تلاش کن.`,
+          });
+          return;
+        }
+        if (verifiedTask.dueTime && reminder >= 0) {
+          await scheduleTaskReminder(verifiedTask.title, verifiedTask.dueDate, verifiedTask.dueTime, reminder);
         }
         void incrementTemplate(user?.id ?? 'local');
         const recNote =
@@ -443,9 +459,9 @@ export function AssistantPage() {
             : '';
         pushMessage({
           role: 'assistant',
-          content: `✓ کار «${title}» برای ${formatISOToJalaliLong(iso)}${
-            time ? ` ساعت ${toFaDigits(time)}` : ''
-          }${recNote} ثبت شد.${task && task.dueTime && reminder >= 0 ? (reminder === 0 ? ' سر ساعت یادآوری می‌کنم.' : ` ${toFaDigits(reminder)} دقیقه قبل یادآوری می‌کنم.`) : ''}`,
+          content: `✓ کار «${verifiedTask.title}» برای ${formatISOToJalaliLong(verifiedTask.dueDate)}${
+            verifiedTask.dueTime ? ` ساعت ${toFaDigits(verifiedTask.dueTime)}` : ''
+          }${recNote} ثبت شد.${verifiedTask.dueTime && reminder >= 0 ? (reminder === 0 ? ' سر ساعت یادآوری می‌کنم.' : ` ${toFaDigits(reminder)} دقیقه قبل یادآوری می‌کنم.`) : ''}`,
         });
         return;
       }
@@ -466,11 +482,22 @@ export function AssistantPage() {
         )
           ? intentData.category
           : 'work') as TaskCategory;
-        const recurrence = (['none', 'daily', 'weekly', 'monthly', 'yearly'].includes(
+        const recurrence = (['none', 'daily', 'even_days', 'odd_days', 'weekly', 'monthly', 'yearly'].includes(
           intentData.recurrence as string,
         )
           ? intentData.recurrence
           : 'none') as RecurrenceType;
+        const rawEventEnd =
+          (intentData.recurrence_end_date as string) ||
+          (intentData.recurrenceEndDate as string) ||
+          (intentData.end_date as string) ||
+          (intentData.endDate as string) ||
+          (intentData.until as string) ||
+          (intentData.to_date as string) ||
+          (intentData.toDate as string) ||
+          '';
+        const recurrenceEndDate =
+          recurrence !== 'none' && rawEventEnd ? (intentDateToISO(rawEventEnd) ?? undefined) : undefined;
         const reminder = typeof intentData.reminder === 'number' ? intentData.reminder : preferences?.defaultReminder ?? 15;
 
         const event = addEvent({
@@ -483,16 +510,31 @@ export function AssistantPage() {
           color: CATEGORY_COLORS[category] || '#4338ca',
           reminder,
           recurrence,
+          recurrenceEndDate,
         });
-        if (event) {
-          await scheduleTaskReminder(event.title, event.date, event.startTime, reminder);
+        const verifiedEvent = event
+          ? useCalendarStore.getState().events.find((e) => e.id === event.id)
+          : undefined;
+        if (!verifiedEvent) {
+          pushMessage({
+            role: 'assistant',
+            content: `⚠️ خطا در ثبت رویداد «${title}». لطفاً دوباره تلاش کن.`,
+          });
+          return;
         }
+        await scheduleTaskReminder(verifiedEvent.title, verifiedEvent.date, verifiedEvent.startTime, reminder);
         void incrementTemplate(user?.id ?? 'local');
+        const evRecNote =
+          recurrence !== 'none'
+            ? ` (${RECURRENCE_LABELS[recurrence] ?? recurrence}${
+                recurrenceEndDate ? ` تا ${formatISOToJalaliLong(recurrenceEndDate)}` : ''
+              })`
+            : '';
         pushMessage({
           role: 'assistant',
-          content: `✓ رویداد «${title}» برای ${formatISOToJalaliLong(iso)} ساعت ${toFaDigits(startTime)}${
-            location ? ` در ${location}` : ''
-          } ثبت شد.`,
+          content: `✓ رویداد «${verifiedEvent.title}» برای ${formatISOToJalaliLong(verifiedEvent.date)} ساعت ${toFaDigits(verifiedEvent.startTime)}${
+            verifiedEvent.location ? ` در ${verifiedEvent.location}` : ''
+          }${evRecNote} ثبت شد.`,
         });
         return;
       }
@@ -1162,6 +1204,43 @@ export function AssistantPage() {
         return;
       }
 
+      // Safety guard: recurring tasks/events must have an explicit end date unless user asked for forever/unlimited
+      if (
+        intent &&
+        ['create_task', 'create_recurring_task', 'create_event'].includes(intent.action) &&
+        typeof intent.recurrence === 'string' &&
+        intent.recurrence !== 'none'
+      ) {
+        const intentAny = intent as unknown as Record<string, unknown>;
+        const hasEndDate = Boolean(
+          intentAny.recurrence_end_date ||
+            intentAny.recurrenceEndDate ||
+            intentAny.end_date ||
+            intentAny.endDate ||
+            intentAny.until ||
+            intentAny.to_date ||
+            intentAny.toDate,
+        );
+        const userAskedForever = /همیشگی|بدون\s*پایان|نامحدود|بدون\s*محدودیت|همیشه/.test(normalized);
+        if (!hasEndDate && !userAskedForever) {
+          setThinking(false);
+          pushMessage({
+            role: 'assistant',
+            content: 'برای اینکه دقیق در بازه دلخواهت ثبت بشه، بگو این برنامه تکرارشونده تا چه تاریخی ادامه داشته باشه؟',
+            clarify: {
+              quickReplies: ['تا آخر این هفته', 'تا آخر همین ماه', 'تا ۱ ماه دیگر', 'بدون پایان (همیشگی)'],
+              needsDatePicker: true,
+              needsTimePicker: false,
+              needsReminderPicker: false,
+              needsPriorityPicker: false,
+              partialIntent: intentAny,
+            },
+            intentData: intentAny,
+          });
+          return;
+        }
+      }
+
       // Auto-execute when LLM says needsConfirmation:false OR user explicitly commanded registration (and not destructive)
       if (intent && (!llmResponse.needsConfirmation || (explicitUserCommand && !isDestructive))) {
         setThinking(false);
@@ -1183,8 +1262,54 @@ export function AssistantPage() {
         return;
       }
 
+      // Behind-the-scenes verification: never let the LLM claim something was saved when intent is null
+      const claimsSavedWithoutIntent =
+        !intent &&
+        /ثبت\s*شد|ثبت\s*کردم|ثبتش\s*کردم|اضافه\s*شد|اضافه\s*کردم|ذخیره\s*شد|تنظیم\s*شد|برنامه‌?هات\s*ثبت\s*شدن|برات\s*ثبت/.test(
+          llmResponse.reply,
+        );
+      if (claimsSavedWithoutIntent) {
+        const retryMessages = [
+          ...contextMessages,
+          { role: 'assistant' as const, content: llmResponse.reply },
+          {
+            role: 'user' as const,
+            content:
+              'خطای سیستمی: در پاسخ قبلی گفتی ثبت شد ولی intent را null فرستادی و هیچ آیتمی در برنامه ثبت نشد! لطفاً همین الان بدون توضیح اضافه، دقیقاً JSON معتبر شامل فیلد intent (create_task یا create_event یا create_note یا update_task یا batch_actions) و needsConfirmation: false برگردان تا واقعاً ذخیره شود.',
+          },
+        ];
+        const retryResp = await callLLM(retryMessages, tasks, events, holidays, {
+          preferences,
+          profile: {
+            fullName: user?.full_name,
+            jobTitle: preferences?.onboarding?.jobTitle,
+            organization: undefined,
+          },
+          notes,
+        });
+        const retryIntent =
+          retryResp && !isLLMError(retryResp) ? (retryResp.intent as AIIntent | null) : null;
+        if (retryIntent && retryIntent.action) {
+          setThinking(false);
+          await handleConfirm(retryIntent);
+          return;
+        }
+        setThinking(false);
+        pushMessage({
+          role: 'assistant',
+          content:
+            '⚠️ این مورد هنوز در برنامه ثبت نشده است (پاسخ هوش مصنوعی ساختار ثبت نداشت). لطفاً دوباره با عنوان و تاریخ مشخص بگو تا مطمئن ثبتش کنم.',
+        });
+        return;
+      }
+
       setThinking(false);
-      pushMessage({ role: 'assistant', content: llmResponse.reply });
+      pushMessage({
+        role: 'assistant',
+        content: llmResponse.reply,
+        usedWebSearch: llmResponse.usedWebSearch,
+        webSearchProRequired: llmResponse.webSearchProRequired,
+      });
     },
     [
       messages,
@@ -1214,12 +1339,43 @@ export function AssistantPage() {
     [thinking, pushMessage, processUserInput],
   );
 
+  const silenceTimerRef = useRef<number | null>(null);
+  const nativeSpeechCleanupRef = useRef<(() => void) | null>(null);
+  const voiceSessionIdRef = useRef(0);
+
+  const stopActiveVoice = useCallback(() => {
+    voiceSessionIdRef.current += 1;
+    if (silenceTimerRef.current) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (nativeSpeechCleanupRef.current) {
+      void getYadetoStatusPlugin()?.stopSpeechListening?.().catch(() => {});
+      nativeSpeechCleanupRef.current();
+      nativeSpeechCleanupRef.current = null;
+    }
+    if (recognitionRef.current) {
+      recognitionRef.current.onresult = null;
+      recognitionRef.current.onerror = null;
+      recognitionRef.current.onend = null;
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        /* ignore */
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  }, []);
+
   const handleSend = useCallback(() => {
     const text = input.trim();
     if (!text || thinking) return;
+    stopActiveVoice();
+    inputRef.current = '';
     setInput('');
     sendPrompt(text);
-  }, [input, thinking, sendPrompt]);
+  }, [input, thinking, sendPrompt, stopActiveVoice]);
 
   const handleActionClick = useCallback(
     async (action: 'confirm' | 'cancel', msg: ChatMessage) => {
@@ -1241,8 +1397,6 @@ export function AssistantPage() {
     }
   }, [consumePendingAiPrompt, pushMessage, processUserInput]);
 
-  const silenceTimerRef = useRef<number | null>(null);
-  const nativeSpeechCleanupRef = useRef<(() => void) | null>(null);
   const inputRef = useRef(input);
   const voiceAutoSendRef = useRef(voiceAutoSend);
   const sendPromptRef = useRef(sendPrompt);
@@ -1266,19 +1420,11 @@ export function AssistantPage() {
   const toggleListening = useCallback(async () => {
     setVoiceError(null);
     if (isListening) {
-      if (silenceTimerRef.current) {
-        window.clearTimeout(silenceTimerRef.current);
-        silenceTimerRef.current = null;
-      }
-      if (nativeSpeechCleanupRef.current) {
-        void getYadetoStatusPlugin()?.stopSpeechListening?.().catch(() => {});
-        nativeSpeechCleanupRef.current();
-        nativeSpeechCleanupRef.current = null;
-      }
-      recognitionRef.current?.stop();
-      setIsListening(false);
+      stopActiveVoice();
       return;
     }
+
+    const sessionId = ++voiceSessionIdRef.current;
 
     // Request native Android microphone permission if running inside Capacitor APK
     try {
@@ -1321,6 +1467,7 @@ export function AssistantPage() {
 
         handles.push(
           await statusPlugin.addListener('speechPartial', (data) => {
+            if (voiceSessionIdRef.current !== sessionId) return;
             if (data?.text) {
               latestNativeText = joinWithBase(data.text);
               setInput(latestNativeText);
@@ -1329,10 +1476,13 @@ export function AssistantPage() {
         );
         handles.push(
           await statusPlugin.addListener('speechResult', (data) => {
+            if (voiceSessionIdRef.current !== sessionId) return;
             if (data?.text) {
               latestNativeText = joinWithBase(data.text);
               if (voiceAutoSendRef.current && latestNativeText.trim()) {
                 didSendNative = true;
+                voiceSessionIdRef.current += 1;
+                inputRef.current = '';
                 setInput('');
                 sendPromptRef.current(latestNativeText.trim());
               } else {
@@ -1343,6 +1493,7 @@ export function AssistantPage() {
         );
         handles.push(
           await statusPlugin.addListener('speechError', (data) => {
+            if (voiceSessionIdRef.current !== sessionId) return;
             // 6 = no speech timeout, 7 = no match — close mic quietly without alarming error
             if (data?.code !== 6 && data?.code !== 7) {
               setVoiceError('خطا در دریافت صدا. دوباره تلاش کنید.');
@@ -1351,9 +1502,15 @@ export function AssistantPage() {
         );
         handles.push(
           await statusPlugin.addListener('speechEnd', () => {
+            if (voiceSessionIdRef.current !== sessionId) {
+              cleanup();
+              return;
+            }
             setIsListening(false);
             if (!didSendNative && voiceAutoSendRef.current && latestNativeText.trim()) {
               didSendNative = true;
+              voiceSessionIdRef.current += 1;
+              inputRef.current = '';
               setInput('');
               sendPromptRef.current(latestNativeText.trim());
             }
@@ -1400,6 +1557,7 @@ export function AssistantPage() {
     };
 
     recognition.onresult = (event) => {
+      if (voiceSessionIdRef.current !== sessionId) return;
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const res = event.results[i];
@@ -1418,6 +1576,7 @@ export function AssistantPage() {
     };
 
     recognition.onerror = (event) => {
+      if (voiceSessionIdRef.current !== sessionId) return;
       if (silenceTimerRef.current) {
         window.clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
@@ -1431,6 +1590,7 @@ export function AssistantPage() {
     };
 
     recognition.onend = () => {
+      if (voiceSessionIdRef.current !== sessionId) return;
       if (silenceTimerRef.current) {
         window.clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
@@ -1440,6 +1600,8 @@ export function AssistantPage() {
       if (spokenText) {
         const combined = joinWithBase(spokenText);
         if (voiceAutoSendRef.current && combined.trim()) {
+          voiceSessionIdRef.current += 1;
+          inputRef.current = '';
           setInput('');
           sendPromptRef.current(combined.trim());
         } else {
@@ -1456,7 +1618,7 @@ export function AssistantPage() {
       setIsListening(false);
       setVoiceError('امکان شروع ضبط صدا وجود ندارد.');
     }
-  }, [isListening]);
+  }, [isListening, stopActiveVoice]);
 
   useEffect(() => {
     if (consumePendingAiVoice()) {
@@ -1665,8 +1827,24 @@ export function AssistantPage() {
                   پردازش آفلاین هوشمند
                 </span>
               )}
+              {m.usedWebSearch && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-accent-50 border border-accent-200/70 px-2 py-0.5 text-[10px] font-semibold text-accent-700">
+                  🌐 جستجو در اینترنت
+                </span>
+              )}
 
               <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-right">{m.content}</p>
+
+              {m.webSearchProRequired && (
+                <div className="pt-1">
+                  <button
+                    onClick={() => openUpgradeModal('web-search-pro')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-l from-amber-500 to-orange-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 transition-opacity"
+                  >
+                    ✨ ارتقا به طرح حرفه‌ای (فعال‌سازی جستجوی آنلاین)
+                  </button>
+                </div>
+              )}
 
               {/* Structured Action Preview Card */}
               {m.intentData && m.actions && m.actions.length > 0 && renderIntentPreview(m.intentData)}

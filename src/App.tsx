@@ -119,6 +119,16 @@ function AppShell() {
           setStoredItem('YADETO_last_ai_nudge_check', String(Date.now()));
           const nudge = await aiAgentNudgeApi().catch(() => null);
           if (nudge) {
+            try {
+              const todayStr = new Date().toISOString().slice(0, 10);
+              setStoredItem(
+                'YADETO_daily_ai_message',
+                JSON.stringify({ date: todayStr, title: nudge.title, body: nudge.body }),
+              );
+              window.dispatchEvent(new CustomEvent('yadeto:daily-ai-message'));
+            } catch {
+              /* ignore */
+            }
             if (isNativeApp()) {
               void getYadetoStatusPlugin()?.showAdminNotification?.({
                 id: nudge.id,

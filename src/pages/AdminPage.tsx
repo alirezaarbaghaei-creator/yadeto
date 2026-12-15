@@ -1590,6 +1590,7 @@ function AiTab({ settings, onSave }: { settings: AdminSettings; onSave: () => Pr
   const [apiUrl, setApiUrl] = useState(settings.ai_api_url);
   const [apiKey, setApiKey] = useState(settings.ai_api_key);
   const [models, setModels] = useState(settings.ai_models);
+  const [webSearchKey, setWebSearchKey] = useState(settings.web_search_api_key ?? '');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string; response?: string } | null>(null);
@@ -1600,7 +1601,10 @@ function AiTab({ settings, onSave }: { settings: AdminSettings; onSave: () => Pr
     setSaving(true);
     try {
       await api.adminSettingsUpdate({
-        ai_api_url: apiUrl, ai_api_key: apiKey, ai_models: models,
+        ai_api_url: apiUrl,
+        ai_api_key: apiKey,
+        ai_models: models,
+        web_search_api_key: webSearchKey.trim(),
       });
       await onSave();
       setToast('تنظیمات هوش مصنوعی ذخیره شد');
@@ -1616,7 +1620,10 @@ function AiTab({ settings, onSave }: { settings: AdminSettings; onSave: () => Pr
     try {
       // Save first so the test uses the latest settings
       await api.adminSettingsUpdate({
-        ai_api_url: apiUrl, ai_api_key: apiKey, ai_models: models,
+        ai_api_url: apiUrl,
+        ai_api_key: apiKey,
+        ai_models: models,
+        web_search_api_key: webSearchKey.trim(),
       });
       await onSave();
       const result = await api.aiTestApi();
@@ -1642,6 +1649,11 @@ function AiTab({ settings, onSave }: { settings: AdminSettings; onSave: () => Pr
         <Field label="مدل‌ها (با کاما جدا کنید)" icon={BarChart3}>
           <input type="text" value={models} onChange={(e) => setModels(e.target.value)} dir="ltr"
             className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono" />
+        </Field>
+        <Field label="کلید جستجوی وب (Tavily یا Serper — اختیاری)" icon={Search}>
+          <input type="text" value={webSearchKey} onChange={(e) => setWebSearchKey(e.target.value)} dir="ltr"
+            placeholder="خالی = جستجوی رایگان خودکار (DuckDuckGo / Google News / Wikipedia)"
+            className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none text-left font-mono" />
         </Field>
       </SettingsCard>
 

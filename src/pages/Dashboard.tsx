@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Plus,
@@ -18,11 +18,14 @@ import {
   Trash2,
   Bell,
   BellOff,
+  Sparkles,
 } from 'lucide-react';
 import { useAppStore } from '@/store/appStore';
 import { useAuthStore } from '@/store/authStore';
 import { useCalendarStore } from '@/store/calendarStore';
-import { getVisibleTasksForDate } from '@/services/calendar/schedulingEngine';
+import { getVisibleEventsForDate, getVisibleTasksForDate } from '@/services/calendar/schedulingEngine';
+import { aiAgentNudgeApi } from '@/lib/api';
+import { getItem as getStoredItem, setItem as setStoredItem } from '@/lib/safeStorage';
 import { TaskCard } from '@/components/calendar/TaskCard';
 import { TaskModal } from '@/components/calendar/TaskModal';
 import { EventModal } from '@/components/calendar/EventModal';
@@ -103,11 +106,74 @@ export function Dashboard() {
 
   const todayEvents = useMemo(
     () =>
-      events
-        .filter((e) => e.date === todayISO)
-        .sort((a, b) => a.startTime.localeCompare(b.startTime)),
+      getVisibleEventsForDate(events, todayISO).sort((a, b) =>
+        a.startTime.localeCompare(b.startTime),
+      ),
     [events, todayISO],
   );
+
+  const [dailyAiMsg, setDailyAiMsg] = useState<{ title: string; body: string } | null>(() => {
+    try {
+      const raw = getStoredItem('YADETO_daily_ai_message');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { date?: string; title?: string; body?: string };
+        if (parsed.date === todayISO && parsed.body) {
+          return { title: parsed.title || 'پیام روز یادتو', body: parsed.body };
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    const syncFromStorage = () => {
+      try {
+        const raw = getStoredItem('YADETO_daily_ai_message');
+        if (raw) {
+          const parsed = JSON.parse(raw) as { date?: string; title?: string; body?: string };
+          if (parsed.date === todayISO && parsed.body) {
+            setDailyAiMsg({ title: parsed.title || 'پیام روز یادتو', body: parsed.body });
+            return true;
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      return false;
+    };
+
+    window.addEventListener('yadeto:daily-ai-message', syncFromStorage);
+    const hasCached = syncFromStorage();
+
+    if (!hasCached && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void aiAgentNudgeApi({ includeLatest: true })
+        .then((nudge) => {
+          if (nudge?.body) {
+            const msg = { title: nudge.title || 'پیام روز یادتو', body: nudge.body };
+            setDailyAiMsg(msg);
+            setStoredItem('YADETO_daily_ai_message', JSON.stringify({ date: todayISO, ...msg }));
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('yadeto:daily-ai-message', syncFromStorage);
+    };
+  }, [todayISO]);
+
+  const fallbackDailyQuote = useMemo(() => {
+    const greet = greetingName ? `${greetingName} عزیز، ` : '';
+    if (todayTasks.length > 0) {
+      return `${greet}امروز ${toFaDigits(todayTasks.length)} کار در برنامه داری؛ با تمرکز روی اولین کار، روز فوق‌العاده‌ای بساز!`;
+    }
+    if (todayEvents.length > 0) {
+      return `${greet}امروز «${todayEvents[0].title}» در تقویم توست؛ با آرامش و انرژی پیش برو.`;
+    }
+    return `${greet}هر قدم کوچک امروز، تو را به هدف‌های بزرگ‌تر نزدیک‌تر می‌کند. برنامه امروزت را بچین!`;
+  }, [greetingName, todayTasks.length, todayEvents]);
 
   const completedToday = useMemo(
     () => visibleToday.filter((t) => t.status === 'completed').length,
@@ -169,8 +235,10 @@ export function Dashboard() {
                 <p className="text-xs text-accent-300 font-medium truncate">
                   {formatJalali(today, 'full')}
                 </p>
-                <p className="text-[10px] text-slate-400 truncate" dir="ltr" style={{ textAlign: 'right' }}>
-                  {gregorian} • {hijri}
+                <p className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400" dir="rtl">
+                  <span dir="rtl">{hijri}</span>
+                  <span>•</span>
+                  <span dir="ltr">{gregorian}</span>
                 </p>
               </div>
             </div>
@@ -212,6 +280,21 @@ export function Dashboard() {
                     : 'بدون کار ثبت‌شده'}
                 </p>
               </div>
+            </div>
+          </div>
+
+          {/* Daily AI Motivational / Follow-up Message */}
+          <div className="flex items-start gap-2.5 rounded-2xl bg-white/8 border border-white/10 px-3.5 py-2.5 backdrop-blur-md">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-accent-400/25 to-primary-400/25 text-accent-300 mt-0.5">
+              <Sparkles className="h-3.5 w-3.5" />
+            </div>
+            <div className="min-w-0 flex-1 text-right">
+              <p className="text-[11px] font-bold text-accent-300">
+                {dailyAiMsg?.title || 'پیام هوشمند امروز یادتو'}
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-200/95">
+                {dailyAiMsg?.body || fallbackDailyQuote}
+              </p>
             </div>
           </div>
 

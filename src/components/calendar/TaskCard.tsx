@@ -1,6 +1,6 @@
-import { Check, Clock, Trash2, SkipForward, Repeat, Pencil, Bell, BellOff } from 'lucide-react';
+import { Check, Clock, Trash2, Repeat, Pencil, Bell, BellOff } from 'lucide-react';
 import type { Task } from '@/types/calendar';
-import { toFaDigits } from '@/utils/jalaliDate';
+import { formatJalali, isoDateToJalali, toFaDigits } from '@/utils/jalaliDate';
 import { useCalendarStore } from '@/store/calendarStore';
 
 const PRIORITY_STYLES: Record<Task['priority'], { dot: string; chip: string; label: string }> = {
@@ -10,7 +10,9 @@ const PRIORITY_STYLES: Record<Task['priority'], { dot: string; chip: string; lab
 };
 
 const RECURRENCE_LABELS: Record<string, string> = {
-  daily: 'روزانه',
+  daily: 'هر روز',
+  even_days: 'روزهای زوج',
+  odd_days: 'روزهای فرد',
   weekly: 'هفتگی',
   monthly: 'ماهانه',
   yearly: 'سالانه',
@@ -24,7 +26,7 @@ interface TaskCardProps {
   onEdit?: (task: Task) => void;
 }
 
-export function TaskCard({ task, onToggle, onDelete, onSkip, onEdit }: TaskCardProps) {
+export function TaskCard({ task, onToggle, onDelete, onEdit }: TaskCardProps) {
   const isCompleted = task.status === 'completed';
   const priority = PRIORITY_STYLES[task.priority];
 
@@ -71,7 +73,10 @@ export function TaskCard({ task, onToggle, onDelete, onSkip, onEdit }: TaskCardP
           {task.recurrence !== 'none' && (
             <span className="inline-flex items-center gap-1 rounded-full bg-accent-50 px-2 py-0.5 text-[10px] font-medium text-accent-700">
               <Repeat className="h-3 w-3" />
-              {RECURRENCE_LABELS[task.recurrence]}
+              {RECURRENCE_LABELS[task.recurrence] ?? task.recurrence}
+              {task.recurrenceEndDate
+                ? ` (تا ${formatJalali(isoDateToJalali(task.recurrenceEndDate), 'long')})`
+                : ''}
             </span>
           )}
         </div>
@@ -107,15 +112,6 @@ export function TaskCard({ task, onToggle, onDelete, onSkip, onEdit }: TaskCardP
             aria-label="ویرایش کار"
           >
             <Pencil className="h-4 w-4" />
-          </button>
-        )}
-        {onSkip && task.status === 'pending' && (
-          <button
-            onClick={() => onSkip(task.id)}
-            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
-            aria-label="پرش از کار"
-          >
-            <SkipForward className="h-4 w-4" />
           </button>
         )}
         <button

@@ -147,6 +147,7 @@ function init_tables(): void {
             ai_api_url TEXT DEFAULT '',
             ai_api_key TEXT DEFAULT '',
             ai_models TEXT DEFAULT '',
+            web_search_api_key TEXT DEFAULT '',
             zarinpal_merchant_id TEXT DEFAULT '',
             zarinpal_sandbox TINYINT(1) DEFAULT 1,
             bazaar_client_id TEXT DEFAULT '',
@@ -195,7 +196,8 @@ function init_tables(): void {
             category VARCHAR(20) DEFAULT 'work',
             color VARCHAR(7) DEFAULT '#4f46e5',
             reminder INT NULL,
-            recurrence VARCHAR(10) DEFAULT 'none',
+            recurrence VARCHAR(16) DEFAULT 'none',
+            recurrence_end_date DATE NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             INDEX idx_cal_events_user (user_id),
@@ -342,6 +344,15 @@ function init_tables(): void {
     try {
         $pdo->exec("ALTER TABLE calendar_tasks MODIFY COLUMN recurrence VARCHAR(16) DEFAULT 'none'");
     } catch (Exception $e) {}
+
+    // Add recurrence_end_date and widen recurrence column on existing calendar_events table
+    $calEventCols = $pdo->query("SHOW COLUMNS FROM calendar_events")->fetchAll(PDO::FETCH_COLUMN);
+    if (!in_array('recurrence_end_date', $calEventCols)) {
+        $pdo->exec("ALTER TABLE calendar_events ADD COLUMN recurrence_end_date DATE NULL AFTER recurrence");
+    }
+    try {
+        $pdo->exec("ALTER TABLE calendar_events MODIFY COLUMN recurrence VARCHAR(16) DEFAULT 'none'");
+    } catch (Exception $e) {}
     // Add Bazaar payment columns to existing plan_orders table if missing
     $bazaarOrderCols = [
         'payment_provider' => "ADD COLUMN payment_provider VARCHAR(20) DEFAULT 'zarinpal'",
@@ -374,6 +385,7 @@ function init_tables(): void {
         'bazaar_access_token_expires' => "ADD COLUMN bazaar_access_token_expires DATETIME NULL",
         'basic_price_toman' => "ADD COLUMN basic_price_toman INT NOT NULL DEFAULT 299000",
         'pro_price_toman' => "ADD COLUMN pro_price_toman INT NOT NULL DEFAULT 599000",
+        'web_search_api_key' => "ADD COLUMN web_search_api_key TEXT DEFAULT ''",
     ];
     foreach ($bazaarSettingsCols as $col => $sql) {
         if (!in_array($col, $settingsCols)) {
@@ -413,7 +425,7 @@ function get_settings(): array {
     $row = $stmt->fetch();
     $cached = $row ?: [
         'sms_api_key' => '', 'sms_pattern_code' => '', 'sms_line_number' => '',
-        'ai_api_url' => '', 'ai_api_key' => '', 'ai_models' => '',
+        'ai_api_url' => '', 'ai_api_key' => '', 'ai_models' => '', 'web_search_api_key' => '',
         'zarinpal_merchant_id' => '', 'zarinpal_sandbox' => 1,
         'bazaar_client_id' => '', 'bazaar_client_secret' => '', 'bazaar_refresh_token' => '',
         'bazaar_access_token' => '', 'bazaar_access_token_expires' => null,
@@ -527,50 +539,537 @@ function j_decode(string $v, $default = null) {
     return $d !== null ? $d : ($default ?? []);
 }
 
-// ─── Web search helper (for the assistant tool loop) ─────────
-// Uses DuckDuckGo HTML lite endpoint — no API key required, returns compact
-// text snippets suitable for feeding back into the LLM context.
-function web_search(string $query): string {
-    $query = trim($query);
-    if ($query === '') return 'عبارت جستجو خالی بود.';
-    $url = 'https://html.duckduckgo.com/html/?q=' . urlencode($query);
-    $results = '';
+// ─── Web search & webpage fetch helpers (for AI tool loop) ────
+function http_get_text(string $url, int $timeout = 6, array $headers = []): string {
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 15,
-            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT => $timeout,
+            CURLOPT_CONNECTTIMEOUT => min(4, $timeout),
             CURLOPT_SSL_VERIFYPEER => false,
             CURLOPT_SSL_VERIFYHOST => 0,
             CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 4,
             CURLOPT_ENCODING => 'gzip, deflate',
             CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
-            CURLOPT_USERAGENT => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            CURLOPT_USERAGENT => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            CURLOPT_HTTPHEADER => array_merge(['Accept-Language: fa-IR,fa;q=0.9,en;q=0.8'], $headers),
         ]);
-        $html = curl_exec($ch);
-        $err = curl_error($ch);
+        $out = curl_exec($ch);
         curl_close($ch);
-        if ($html === false) return 'خطا در جستجو: ' . $err;
+        return is_string($out) ? $out : '';
+    }
+    $ctx = stream_context_create(['http' => ['timeout' => $timeout, 'header' => "User-Agent: Mozilla/5.0\r\n"]]);
+    $out = @file_get_contents($url, false, $ctx);
+    return is_string($out) ? $out : '';
+}
+
+function http_multi_get(array $urls, int $timeout = 5): array {
+    if (empty($urls)) return [];
+    if (!function_exists('curl_multi_init')) {
+        $res = [];
+        foreach ($urls as $k => $u) {
+            $res[$k] = http_get_text($u, min(4, $timeout));
+        }
+        return $res;
+    }
+    $mh = curl_multi_init();
+    $handles = [];
+    foreach ($urls as $key => $url) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => $timeout,
+            CURLOPT_CONNECTTIMEOUT => min(3, $timeout),
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 3,
+            CURLOPT_ENCODING => 'gzip, deflate',
+            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+            CURLOPT_USERAGENT => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            CURLOPT_HTTPHEADER => ['Accept-Language: fa-IR,fa;q=0.9,en;q=0.8'],
+        ]);
+        curl_multi_add_handle($mh, $ch);
+        $handles[$key] = $ch;
+    }
+    $running = null;
+    do {
+        $status = curl_multi_exec($mh, $running);
+        if ($running) curl_multi_select($mh, 0.15);
+    } while ($running > 0 && $status === CURLM_OK);
+
+    $results = [];
+    foreach ($handles as $key => $ch) {
+        $body = curl_multi_getcontent($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $results[$key] = ($code === 200 && is_string($body)) ? $body : '';
+        curl_multi_remove_handle($mh, $ch);
+        curl_close($ch);
+    }
+    curl_multi_close($mh);
+    return $results;
+}
+
+function parse_rss_items(string $xml, string $defaultSource = '', bool $filterCalendarNoise = false): array {
+    if ($xml === '' || !preg_match_all('/<item>(.*?)<\/item>/s', $xml, $im)) return [];
+    $out = [];
+    foreach (array_slice($im[1], 0, 8) as $block) {
+        $t = preg_match('/<title>(.*?)<\/title>/s', $block, $tm) ? trim(strip_tags(html_entity_decode($tm[1], ENT_QUOTES, 'UTF-8'))) : '';
+        $t = preg_replace('/^<!\[CDATA\[(.*)\]\]>$/s', '$1', $t);
+        $d = preg_match('/<description>(.*?)<\/description>/s', $block, $dm) ? trim(strip_tags(html_entity_decode($dm[1], ENT_QUOTES, 'UTF-8'))) : '';
+        $d = preg_replace('/^<!\[CDATA\[(.*)\]\]>$/s', '$1', $d);
+        $u = preg_match('/<link>(.*?)<\/link>/s', $block, $um) ? trim(strip_tags(html_entity_decode($um[1], ENT_QUOTES, 'UTF-8'))) : '';
+        $pub = preg_match('/<pubDate>(.*?)<\/pubDate>/s', $block, $pm) ? trim($pm[1]) : '';
+        $src = '';
+        if (preg_match('/<News:Source>(.*?)<\/News:Source>/si', $block, $sm)) {
+            $src = trim(strip_tags(html_entity_decode($sm[1], ENT_QUOTES, 'UTF-8')));
+        } elseif (preg_match('/<source[^>]*>(.*?)<\/source>/si', $block, $sm)) {
+            $src = trim(strip_tags(html_entity_decode($sm[1], ENT_QUOTES, 'UTF-8')));
+        }
+        if ($src === '') $src = $defaultSource;
+        if ($t === '' && $d === '') continue;
+        if ($filterCalendarNoise && preg_match('/time\.ir|تاریخ امروز|ساعت و تقویم/ui', $t . ' ' . $u)) continue;
+        // Score items containing Persian dates/months/days/hours higher for schedule & event queries
+        $score = 0;
+        $combined = $t . ' ' . $d;
+        if (preg_match('/فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان|آذر|دی\s|دی‌ماه|بهمن|اسفند/u', $combined)) $score += 3;
+        if (preg_match('/ساعت\s*[۰-۹0-9]|شنبه|یکشنبه|دوشنبه|سه‌شنبه|سه شنبه|چهارشنبه|پنجشنبه|جمعه/u', $combined)) $score += 2;
+        if (preg_match('/۱۴۰[۴۵۶]|140[456]|202[67]/u', $combined)) $score += 2;
+        $out[] = ['title' => $t, 'desc' => mb_substr($d, 0, 240), 'source' => $src, 'pub' => $pub, 'score' => $score];
+    }
+    return $out;
+}
+
+function resolve_iran_city(string $text): array {
+    $map = [
+        'تهران' => 'Tehran', 'مشهد' => 'Mashhad', 'اصفهان' => 'Isfahan', 'شیراز' => 'Shiraz',
+        'تبریز' => 'Tabriz', 'کرج' => 'Karaj', 'قم' => 'Qom', 'اهواز' => 'Ahvaz',
+        'کرمانشاه' => 'Kermanshah', 'ارومیه' => 'Urmia', 'رشت' => 'Rasht', 'زاهدان' => 'Zahedan',
+        'همدان' => 'Hamadan', 'کرمان' => 'Kerman', 'یزد' => 'Yazd', 'اردبیل' => 'Ardabil',
+        'بندرعباس' => 'Bandar Abbas', 'بندر عباس' => 'Bandar Abbas', 'اراک' => 'Arak',
+        'قزوین' => 'Qazvin', 'زنجان' => 'Zanjan', 'ساری' => 'Sari', 'گرگان' => 'Gorgan',
+        'بوشهر' => 'Bushehr', 'کیش' => 'Kish', 'قشم' => 'Qeshm', 'سنندج' => 'Sanandaj',
+        'خرم‌آباد' => 'Khorramabad', 'خرم آباد' => 'Khorramabad', 'ایلام' => 'Ilam',
+        'بیرجند' => 'Birjand', 'بجنورد' => 'Bojnurd', 'سمنان' => 'Semnan', 'یاسوج' => 'Yasuj',
+        'شهرکرد' => 'Shahrekord', 'کاشان' => 'Kashan', 'آبادان' => 'Abadan',
+    ];
+    foreach ($map as $fa => $en) {
+        if (mb_stripos($text, $fa) !== false) {
+            return [$en, $fa];
+        }
+    }
+    return ['Tehran', 'تهران'];
+}
+
+function fetch_iran_prices(): string {
+    $raw = http_get_text('https://call.tgju.org/ajax.json', 8);
+    if ($raw === '') return '';
+    $j = json_decode($raw, true);
+    $c = $j['current'] ?? null;
+    if (!is_array($c)) return '';
+
+    $toToman = function (?string $rialStr): string {
+        if (!$rialStr) return '';
+        $num = (float)str_replace(',', '', $rialStr);
+        if ($num <= 0) return '';
+        return number_format((int)round($num / 10)) . ' تومان';
+    };
+
+    $lines = [];
+    $rialMap = [
+        'price_dollar_rl' => 'دلار آزاد',
+        'price_eur' => 'یورو',
+        'price_aed' => 'درهم امارات',
+        'geram18' => 'طلای ۱۸ عیار (هر گرم)',
+        'sekee' => 'سکه امامی',
+        'nim' => 'نیم‌سکه',
+        'rob' => 'ربع‌سکه',
+        'crypto-tether-irr' => 'تتر (USDT)',
+    ];
+    foreach ($rialMap as $k => $label) {
+        if (!empty($c[$k]['p'])) {
+            $t = $c[$k]['t'] ?? '';
+            $lines[] = "• {$label}: " . $toToman($c[$k]['p']) . ($t ? " (ساعت {$t})" : '');
+        }
+    }
+    if (!empty($c['ons']['p'])) {
+        $lines[] = "• انس جهانی طلا: {$c['ons']['p']} دلار";
+    }
+    if (!empty($c['crypto-bitcoin']['p'])) {
+        $lines[] = "• بیت‌کوین: {$c['crypto-bitcoin']['p']} دلار";
+    }
+    if (count($lines) === 0) return '';
+    return "نرخ لحظه‌ای بازار (منبع TGJU):\n" . implode("\n", $lines);
+}
+
+function fetch_weather(string $cityEn, string $cityFa): string {
+    $raw = http_get_text('https://wttr.in/' . rawurlencode($cityEn) . '?format=j1', 8);
+    if ($raw === '') return '';
+    $j = json_decode($raw, true);
+    $cur = $j['current_condition'][0] ?? null;
+    if (!is_array($cur)) return '';
+    $temp = $cur['temp_C'] ?? '';
+    $feels = $cur['FeelsLikeC'] ?? '';
+    $hum = $cur['humidity'] ?? '';
+    $wind = $cur['windspeedKmph'] ?? '';
+    $desc = $cur['weatherDesc'][0]['value'] ?? '';
+    $todayW = $j['weather'][0] ?? null;
+    $tomW = $j['weather'][1] ?? null;
+    $out = "آب‌وهوای زنده {$cityFa} ({$cityEn}):\n"
+        . "• دمای فعلی: {$temp}°C (حس واقعی: {$feels}°C) | وضعیت: {$desc} | رطوبت: {$hum}% | باد: {$wind} km/h";
+    if (is_array($todayW)) {
+        $out .= "\n• امروز: حداقل {$todayW['mintempC']}°C / حداکثر {$todayW['maxtempC']}°C";
+    }
+    if (is_array($tomW)) {
+        $out .= "\n• فردا: حداقل {$tomW['mintempC']}°C / حداکثر {$tomW['maxtempC']}°C";
+    }
+    return $out;
+}
+
+function fetch_prayer_times(string $cityEn, string $cityFa): string {
+    $raw = http_get_text('https://api.aladhan.com/v1/timingsByCity?city=' . rawurlencode($cityEn) . '&country=Iran&method=7', 8);
+    if ($raw === '') return '';
+    $j = json_decode($raw, true);
+    $t = $j['data']['timings'] ?? null;
+    if (!is_array($t)) return '';
+    return "اوقات شرعی امروز {$cityFa} (مؤسسه ژئوفیزیک دانشگاه تهران):\n"
+        . "• اذان صبح (سحر): " . ($t['Fajr'] ?? '') . "\n"
+        . "• طلوع آفتاب: " . ($t['Sunrise'] ?? '') . "\n"
+        . "• اذان ظهر: " . ($t['Dhuhr'] ?? '') . "\n"
+        . "• غروب آفتاب: " . ($t['Sunset'] ?? '') . "\n"
+        . "• اذان مغرب (افطار): " . ($t['Maghrib'] ?? '') . "\n"
+        . "• نیمه‌شب شرعی: " . ($t['Midnight'] ?? '');
+}
+
+function gregorian_to_jalali(int $gy, int $gm, int $gd): string {
+    $g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    $gy2 = ($gm > 2) ? ($gy + 1) : $gy;
+    $days = 355666 + (365 * $gy) + (int)(($gy2 + 3) / 4) - (int)(($gy2 + 99) / 100) + (int)(($gy2 + 399) / 400) + $gd + $g_d_m[$gm - 1];
+    $jy = -1595 + (33 * (int)($days / 12053));
+    $days %= 12053;
+    $jy += 4 * (int)($days / 1461);
+    $days %= 1461;
+    if ($days > 365) {
+        $jy += (int)(($days - 1) / 365);
+        $days = ($days - 1) % 365;
+    }
+    if ($days < 186) {
+        $jm = 1 + (int)($days / 31);
+        $jd = 1 + ($days % 31);
     } else {
-        $ctx = stream_context_create(['http' => ['timeout' => 15, 'header' => "User-Agent: Mozilla/5.0\r\n"]]);
-        $html = @file_get_contents($url, false, $ctx);
-        if ($html === false) return 'جستجو در دسترس نیست.';
+        $jm = 7 + (int)(($days - 186) / 30);
+        $jd = 1 + (($days - 186) % 30);
+    }
+    return sprintf('%04d/%02d/%02d', $jy, $jm, $jd);
+}
+
+function fetch_sports_schedule(string $query): string {
+    // Popular football clubs & national teams mapped to ESPN Soccer Team IDs
+    $teams = [
+        'بارسلونا' => ['83', 'بارسلونا'], 'بارسا' => ['83', 'بارسلونا'], 'barcelona' => ['83', 'بارسلونا'],
+        'رئال مادرید' => ['86', 'رئال مادرید'], 'رئال' => ['86', 'رئال مادرید'], 'real madrid' => ['86', 'رئال مادرید'],
+        'اتلتیکو مادرید' => ['1068', 'اتلتیکو مادرید'], 'اتلتیکو' => ['1068', 'اتلتیکو مادرید'],
+        'منچستر سیتی' => ['382', 'منچستر سیتی'], 'من سیتی' => ['382', 'منچستر سیتی'], 'سیتی' => ['382', 'منچستر سیتی'],
+        'منچستر یونایتد' => ['360', 'منچستر یونایتد'], 'من یونایتد' => ['360', 'منچستر یونایتد'], 'یونایتد' => ['360', 'منچستر یونایتد'],
+        'آرسنال' => ['359', 'آرسنال'], 'ارسنال' => ['359', 'آرسنال'], 'arsenal' => ['359', 'آرسنال'],
+        'لیورپول' => ['364', 'لیورپول'], 'liverpool' => ['364', 'لیورپول'],
+        'چلسی' => ['363', 'چلسی'], 'chelsea' => ['363', 'چلسی'],
+        'تاتنهام' => ['367', 'تاتنهام'], 'tottenham' => ['367', 'تاتنهام'],
+        'بایرن مونیخ' => ['132', 'بایرن مونیخ'], 'بایرن' => ['132', 'بایرن مونیخ'], 'bayern' => ['132', 'بایرن مونیخ'],
+        'دورتموند' => ['124', 'دورتموند'], 'dortmund' => ['124', 'دورتموند'],
+        'پاری سن ژرمن' => ['160', 'پاری سن ژرمن'], 'پاریس' => ['160', 'پاری سن ژرمن'], 'psg' => ['160', 'پاری سن ژرمن'],
+        'اینتر میلان' => ['110', 'اینتر میلان'], 'اینترمیلان' => ['110', 'اینتر میلان'],
+        'آث میلان' => ['103', 'آث میلان'], 'آ ث میلان' => ['103', 'آث میلان'], 'میلان' => ['103', 'آث میلان'],
+        'یوونتوس' => ['111', 'یوونتوس'], 'یووه' => ['111', 'یوونتوس'], 'juventus' => ['111', 'یوونتوس'],
+        'ناپولی' => ['114', 'ناپولی'], 'رم' => ['104', 'آاس رم'], 'آاس رم' => ['104', 'آاس رم'],
+        'النصر' => ['17572', 'النصر'], 'الهلال' => ['17570', 'الهلال'],
+        'اینتر میامی' => ['20232', 'اینتر میامی'], 'مسی' => ['20232', 'اینتر میامی'],
+        'تیم ملی ایران' => ['469', 'تیم ملی ایران'],
+        'آرژانتین' => ['202', 'آرژانتین'], 'برزیل' => ['205', 'برزیل'],
+        'فرانسه' => ['478', 'فرانسه'], 'اسپانیا' => ['164', 'اسپانیا'],
+        'آلمان' => ['481', 'آلمان'], 'انگلیس' => ['448', 'انگلیس'],
+        'پرتغال' => ['482', 'پرتغال'], 'ایتالیا' => ['162', 'ایتالیا'],
+    ];
+
+    $matchedId = null;
+    $matchedName = '';
+    foreach ($teams as $kw => $info) {
+        if (mb_stripos($query, $kw) !== false) {
+            $matchedId = $info[0];
+            $matchedName = $info[1];
+            break;
+        }
+    }
+    if (!$matchedId) return '';
+
+    $raw = http_get_text("https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/{$matchedId}/schedule?fixture=true", 8);
+    if ($raw === '') return '';
+    $j = json_decode($raw, true);
+    $events = $j['events'] ?? [];
+    if (!is_array($events) || count($events) === 0) return '';
+
+    $tz = new DateTimeZone('Asia/Tehran');
+    $weekDaysFa = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
+    $lines = [];
+    foreach (array_slice($events, 0, 5) as $ev) {
+        $name = trim((string)($ev['name'] ?? ''));
+        $league = trim((string)($ev['league']['name'] ?? ($ev['season']['displayName'] ?? '')));
+        $ts = strtotime((string)($ev['date'] ?? ''));
+        if (!$ts || $name === '') continue;
+        $dt = (new DateTimeImmutable('@' . $ts))->setTimezone($tz);
+        $jalali = gregorian_to_jalali((int)$dt->format('Y'), (int)$dt->format('m'), (int)$dt->format('d'));
+        $wday = $weekDaysFa[(int)$dt->format('w')] ?? '';
+        $timeStr = $dt->format('H:i');
+        $gregStr = $dt->format('Y-m-d');
+        $lines[] = "• {$name}" . ($league !== '' ? " ({$league})" : '') . " — {$wday} {$jalali} (میلادی {$gregStr}) ساعت {$timeStr} به وقت تهران";
+    }
+    if (count($lines) === 0) return '';
+    return "برنامه بازی‌های آینده {$matchedName} (منبع رسمی ESPN، زمان به وقت تهران):\n" . implode("\n", $lines);
+}
+
+function fetch_iran_sports_news(string $query): string {
+    $iranTeams = [
+        'پرسپولیس', 'استقلال', 'سپاهان', 'تراکتور', 'فولاد', 'ذوب‌آهن', 'ذوب آهن',
+        'ملوان', 'گل‌گهر', 'گل گهر', 'آلومینیوم', 'نساجی', 'خیبر', 'شمس آذر',
+        'چادرملو', 'فجرسپاسی', 'فجر سپاسی', 'مس رفسنجان', 'پیکان', 'هوادار',
+        'صنعت نفت', 'تیم ملی والیبال', 'تیم ملی بسکتبال', 'تیم ملی کشتی', 'لیگ برتر ایران',
+    ];
+    $matched = '';
+    foreach ($iranTeams as $t) {
+        if (mb_stripos($query, $t) !== false) {
+            $matched = $t;
+            break;
+        }
+    }
+    if ($matched === '') return '';
+
+    $q1 = (mb_stripos($matched, 'لیگ') !== false) ? "برنامه مسابقات {$matched}" : "برنامه بازی {$matched}";
+    $q2 = "بازی بعدی {$matched} ساعت";
+    $responses = http_multi_get([
+        'bnews1' => 'https://www.bing.com/news/search?q=' . urlencode($q1) . '&format=rss',
+        'bnews2' => 'https://www.bing.com/news/search?q=' . urlencode($q2) . '&format=rss',
+        'gnews'  => 'https://news.google.com/rss/search?q=' . urlencode($q1) . '&hl=fa&gl=IR&ceid=IR:fa',
+    ], 5);
+
+    $all = array_merge(
+        parse_rss_items($responses['bnews1'] ?? '', 'Bing News'),
+        parse_rss_items($responses['bnews2'] ?? '', 'Bing News'),
+        parse_rss_items($responses['gnews'] ?? '', 'Google News')
+    );
+    usort($all, fn($a, $b) => $b['score'] <=> $a['score']);
+
+    $seen = [];
+    $lines = [];
+    foreach ($all as $item) {
+        $key = mb_substr($item['title'], 0, 35);
+        if (isset($seen[$key])) continue;
+        $seen[$key] = true;
+        $meta = [];
+        if ($item['source'] !== '') $meta[] = "منبع: {$item['source']}";
+        if ($item['pub'] !== '') $meta[] = $item['pub'];
+        $lines[] = "• {$item['title']}" . ($item['desc'] !== '' ? " — {$item['desc']}" : '') . (count($meta) ? ' (' . implode(' | ', $meta) . ')' : '');
+        if (count($lines) >= 6) break;
+    }
+    if (count($lines) === 0) return '';
+    return "آخرین برنامه و اخبار مسابقات {$matched} (منبع: خبرگزاری‌های ورزشی ایران):\n" . implode("\n", $lines);
+}
+
+function collect_live_context_for_query(string $query): string {
+    $parts = [];
+    if (preg_match('/قیمت|دلار|طلا|سکه|تتر|بیت\s*کوین|بیتکوین|یورو|درهم|ارز|انس/u', $query)) {
+        $p = fetch_iran_prices();
+        if ($p !== '') $parts[] = $p;
+    }
+    if (preg_match('/آب\s*و\s*هوا|هواشناسی|دما|هوای\s|باران|برف|پیش\s*بینی\s*هوا/u', $query)) {
+        [$en, $fa] = resolve_iran_city($query);
+        $w = fetch_weather($en, $fa);
+        if ($w !== '') $parts[] = $w;
+    }
+    if (preg_match('/اوقات\s*شرعی|اذان|وقت\s*نماز|سحر|افطار|طلوع\s*آفتاب|غروب\s*آفتاب|نیمه\s*شب\s*شرعی/u', $query)) {
+        [$en, $fa] = resolve_iran_city($query);
+        $pt = fetch_prayer_times($en, $fa);
+        if ($pt !== '') $parts[] = $pt;
+    }
+    if (preg_match('/بازی|مسابقه|فوتبال|لیگ|چمپیونز|لالیگا|دربی|بارسلونا|بارسا|رئال|منچستر|آرسنال|ارسنال|لیورپول|چلسی|تاتنهام|بایرن|دورتموند|پاری|میلان|اینتر|یوونتوس|ناپولی|النصر|الهلال|تیم\s*ملی/u', $query)) {
+        $sp = fetch_sports_schedule($query);
+        if ($sp !== '') $parts[] = $sp;
+    }
+    if (preg_match('/پرسپولیس|استقلال|سپاهان|تراکتور|فولاد|ذوب|ملوان|گل\s*گهر|گل‌گهر|آلومینیوم|نساجی|خیبر|شمس\s*آذر|چادرملو|فجر|مس\s*رفسنجان|پیکان|والیبال|بسکتبال|کشتی|لیگ\s*برتر/u', $query)) {
+        $irSp = fetch_iran_sports_news($query);
+        if ($irSp !== '') $parts[] = $irSp;
+    }
+    return implode("\n\n", $parts);
+}
+
+function normalize_search_query(string $q): string {
+    $q = preg_replace('/[؟?!،,\.\-\(\)\[\]«»"\']+/u', ' ', $q);
+    $stop = [
+        'کی', 'هست', 'است', 'هستند', 'میشه', 'میشود', 'می‌شود', 'شود', 'بگو', 'برام', 'برایم',
+        'لطفا', 'لطفاً', 'میخوام', 'می‌خوام', 'میخواهم', 'بدونم', 'بدانم', 'چنده', 'چند', 'چطوره',
+        'چه', 'تاریخی', 'ساعتی', 'و', 'در', 'از', 'به', 'با', 'را', 'رو', 'که', 'این', 'آن', 'برای', 'توی', 'تقویمم', 'ثبت', 'کن'
+    ];
+    $words = preg_split('/\s+/u', trim($q), -1, PREG_SPLIT_NO_EMPTY);
+    $kept = [];
+    foreach ($words as $w) {
+        if (in_array($w, $stop, true)) continue;
+        $kept[] = $w;
+        if (count($kept) >= 4) break;
+    }
+    return count($kept) > 0 ? implode(' ', $kept) : trim($q);
+}
+
+function web_search(string $query, bool $skipSpecialized = false): string {
+    $query = trim($query);
+    if ($query === '') return 'عبارت جستجو خالی بود.';
+
+    $items = [];
+    $liveSpecialized = $skipSpecialized ? '' : collect_live_context_for_query($query);
+    if ($liveSpecialized !== '') {
+        $items[] = $liveSpecialized;
     }
 
-    // Parse result titles + snippets from the HTML lite endpoint
-    if (preg_match_all('/<a[^>]*class="result__a"[^>]*>(.*?)<\/a>.*?<a[^>]*class="result__snippet"[^>]*>(.*?)<\/a>/s', $html, $m, PREG_SET_ORDER)) {
-        $items = [];
-        foreach (array_slice($m, 0, 5) as $i => $row) {
-            $title = trim(strip_tags(html_entity_decode($row[1], ENT_QUOTES, 'UTF-8')));
-            $snippet = trim(strip_tags(html_entity_decode($row[2], ENT_QUOTES, 'UTF-8')));
-            if ($title === '' && $snippet === '') continue;
-            $items[] = ($i + 1) . '. ' . $title . ($snippet !== '' ? ' — ' . $snippet : '');
+    $s = get_settings();
+    $searchKey = trim((string)($s['web_search_api_key'] ?? ''));
+
+    // 1. Optional Google Search (Serper.dev / Google Custom Search API / Tavily) if configured in Admin Panel
+    if ($searchKey !== '') {
+        if (stripos($searchKey, 'tvly-') === 0) {
+            $res = http_post_json('https://api.tavily.com/search', [
+                'api_key' => $searchKey,
+                'query' => $query,
+                'search_depth' => 'basic',
+                'include_answer' => true,
+                'max_results' => 5,
+            ]);
+            if (!empty($res['body'])) {
+                $ans = trim((string)($res['body']['answer'] ?? ''));
+                if ($ans !== '') $items[] = "خلاصه پاسخ (منبع: Tavily): {$ans}";
+                foreach (array_slice($res['body']['results'] ?? [], 0, 5) as $i => $r) {
+                    $t = trim((string)($r['title'] ?? ''));
+                    $c = mb_substr(trim((string)($r['content'] ?? '')), 0, 280);
+                    $u = trim((string)($r['url'] ?? ''));
+                    if ($t || $c) $items[] = ($i + 1) . ". {$t}" . ($c ? " — {$c}" : '') . ($u ? " ({$u})" : '');
+                }
+            }
+        } elseif (stripos($searchKey, 'AIza') === 0 && strpos($searchKey, ':') !== false) {
+            // Google Custom Search JSON API (format: API_KEY:CX_ID)
+            [$gKey, $gCx] = explode(':', $searchKey, 2);
+            $gUrl = 'https://www.googleapis.com/customsearch/v1?key=' . urlencode(trim($gKey))
+                . '&cx=' . urlencode(trim($gCx))
+                . '&q=' . urlencode($query)
+                . '&gl=ir&hl=fa&num=5';
+            $gRaw = http_get_text($gUrl, 5);
+            $gData = json_decode($gRaw, true);
+            foreach (array_slice($gData['items'] ?? [], 0, 5) as $i => $r) {
+                $t = trim((string)($r['title'] ?? ''));
+                $sn = trim((string)($r['snippet'] ?? ''));
+                $u = trim((string)($r['link'] ?? ''));
+                $host = trim((string)($r['displayLink'] ?? 'Google'));
+                if ($t || $sn) $items[] = ($i + 1) . ". {$t}" . ($sn ? " — {$sn}" : '') . " (منبع: {$host}" . ($u ? " | {$u}" : '') . ")";
+            }
+        } else {
+            // Serper.dev Google Search API (gl=ir, hl=fa — supports answerBox, knowledgeGraph, sportsResults, organic)
+            $res = http_post_json('https://google.serper.dev/search', [
+                'q' => $query,
+                'gl' => 'ir',
+                'hl' => 'fa',
+                'num' => 6,
+            ], ["X-API-KEY: {$searchKey}"]);
+            if (!empty($res['body'])) {
+                $b = $res['body'];
+                if (!empty($b['answerBox']['answer'])) {
+                    $items[] = 'پاسخ مستقیم گوگل: ' . $b['answerBox']['answer'];
+                } elseif (!empty($b['answerBox']['snippet'])) {
+                    $items[] = 'پاسخ مستقیم گوگل: ' . $b['answerBox']['snippet'];
+                }
+                if (!empty($b['knowledgeGraph']['description'])) {
+                    $kgTitle = $b['knowledgeGraph']['title'] ?? '';
+                    $items[] = "کارت دانش گوگل ({$kgTitle}): " . $b['knowledgeGraph']['description'];
+                }
+                if (!empty($b['sportsResults']) && is_array($b['sportsResults'])) {
+                    $sr = $b['sportsResults'];
+                    $spText = trim(($sr['title'] ?? '') . ' ' . ($sr['gameSpotlight']['date'] ?? '') . ' ' . ($sr['gameSpotlight']['venue'] ?? ''));
+                    if ($spText !== '') $items[] = "نتیجه ورزشی گوگل: {$spText}";
+                }
+                foreach (array_slice($b['organic'] ?? [], 0, 6) as $i => $r) {
+                    $t = trim((string)($r['title'] ?? ''));
+                    $sn = trim((string)($r['snippet'] ?? ''));
+                    $dt = trim((string)($r['date'] ?? ''));
+                    $u = trim((string)($r['link'] ?? ''));
+                    $host = $u ? (parse_url($u, PHP_URL_HOST) ?: 'Google') : 'Google';
+                    if ($t || $sn) $items[] = ($i + 1) . ". {$t}" . ($sn ? " — {$sn}" : '') . " (منبع: {$host}" . ($dt ? " | {$dt}" : '') . ")";
+                }
+            }
         }
-        $results = implode("\n", $items);
+        if (count($items) > 0) {
+            return "نتایج زنده گوگل/وب برای «{$query}»:\n" . implode("\n", $items);
+        }
     }
-    if (trim($results) === '') return 'نتیجه‌ای برای این جستجو پیدا نشد. پاسخ را بر اساس دانش خودت بده و بگو که به‌روزرسانی آنلاین ممکن نبود.';
-    return "نتایج وب برای «{$query}»:\n" . $results;
+
+    // 2. Fast Parallel Free Search (Google News RSS + Bing News RSS + Bing Web RSS — single 5s parallel batch!)
+    if ($liveSpecialized === '' && count($items) < 2) {
+        $normQ = normalize_search_query($query);
+        $normWords = preg_split('/\s+/u', $normQ, -1, PREG_SPLIT_NO_EMPTY);
+        $shortQ = count($normWords) > 2 ? implode(' ', array_slice($normWords, 0, 2)) : '';
+        $webQ = trim(preg_replace('/^(تاریخ|زمان)\s+/u', '', $normQ)) ?: $normQ;
+
+        $urls = [
+            'gnews'  => 'https://news.google.com/rss/search?q=' . urlencode($normQ) . '&hl=fa&gl=IR&ceid=IR:fa',
+            'bnews1' => 'https://www.bing.com/news/search?q=' . urlencode($normQ) . '&format=rss',
+            'bweb'   => 'https://www.bing.com/search?q=' . urlencode($webQ) . '&format=rss',
+        ];
+        if ($shortQ !== '' && $shortQ !== $normQ) {
+            $urls['bnews2'] = 'https://www.bing.com/news/search?q=' . urlencode($shortQ) . '&format=rss';
+        }
+
+        $responses = http_multi_get($urls, 5);
+        $all = array_merge(
+            parse_rss_items($responses['bnews1'] ?? '', 'Bing News'),
+            parse_rss_items($responses['gnews'] ?? '', 'Google News'),
+            parse_rss_items($responses['bnews2'] ?? '', 'Bing News'),
+            parse_rss_items($responses['bweb'] ?? '', 'Bing Web', true)
+        );
+        // Prioritize items containing real dates/months/hours so event & exam schedules appear first
+        usort($all, fn($a, $b) => $b['score'] <=> $a['score']);
+
+        $seen = [];
+        foreach ($all as $item) {
+            $key = mb_substr($item['title'], 0, 35);
+            if (isset($seen[$key])) continue;
+            $seen[$key] = true;
+            $meta = [];
+            if ($item['source'] !== '') $meta[] = "منبع: {$item['source']}";
+            if ($item['pub'] !== '') $meta[] = $item['pub'];
+            $items[] = (count($items) + 1) . ". {$item['title']}" . ($item['desc'] !== '' ? " — {$item['desc']}" : '') . (count($meta) ? ' (' . implode(' | ', $meta) . ')' : '');
+            if (count($items) >= 7) break;
+        }
+    }
+
+    if (count($items) === 0) {
+        return 'نتیجه‌ای برای این جستجو در وب پیدا نشد. اگر پاسخ قطعی می‌دانی بگو و اشاره کن که دریافت اطلاعات زنده ممکن نبود.';
+    }
+    return "نتایج زنده وب برای «{$query}»:\n" . implode("\n", array_slice($items, 0, 8));
+}
+
+function fetch_webpage(string $url): string {
+    $url = trim($url);
+    if (!preg_match('#^https?://#i', $url)) return 'آدرس صفحه باید با http:// یا https:// شروع شود.';
+    $host = parse_url($url, PHP_URL_HOST);
+    if (!$host) return 'آدرس صفحه نامعتبر است.';
+    // Block SSRF to localhost / private IP ranges
+    $ip = gethostbyname($host);
+    if (preg_match('/^(127\.|10\.|192\.168\.|169\.254\.|0\.|::1)/', $ip) || strtolower($host) === 'localhost') {
+        return 'دسترسی به آدرس داخلی مجاز نیست.';
+    }
+    $html = http_get_text($url, 12);
+    if ($html === '') return 'امکان دریافت محتوای این صفحه وجود نداشت.';
+    $html = preg_replace('#<(script|style|noscript|svg|header|footer|nav)\b[^>]*>.*?</\1>#is', ' ', $html);
+    $text = html_entity_decode(strip_tags($html), ENT_QUOTES, 'UTF-8');
+    $text = trim(preg_replace('/\s+/u', ' ', $text));
+    if ($text === '') return 'متن قابل خواندنی در این صفحه یافت نشد.';
+    return "محتوای صفحه ({$url}):\n" . mb_substr($text, 0, 3500);
 }
 
 // ─── HTTP fetch helper ────────────────────────────────────────
@@ -648,7 +1147,40 @@ try {
         $messages = $b['messages'] ?? [];
         $temperature = $b['temperature'] ?? 0.7;
         $maxTokens = $b['max_tokens'] ?? 2000;
-        $allowTools = !empty($b['allow_tools']);
+        $userPlan = (string)($user['plan_type'] ?? 'free');
+        $isProUser = ($userPlan === 'pro');
+        $allowToolsRequested = !empty($b['allow_tools']);
+        $allowTools = $allowToolsRequested && $isProUser;
+
+        // Extract last user message to detect whether online search is needed
+        $lastUserMsg = '';
+        for ($mi = count($messages) - 1; $mi >= 0; $mi--) {
+            if (($messages[$mi]['role'] ?? '') === 'user') {
+                $lastUserMsg = trim((string)($messages[$mi]['content'] ?? ''));
+                break;
+            }
+        }
+        $webSearchPattern = '/قیمت|دلار|طلا|سکه|تتر|بیت\s*کوین|بیتکوین|یورو|درهم|ارز|انس|آب\s*و\s*هوا|هواشناسی|دما|هوای\s|باران|برف|پیش\s*بینی\s*هوا|اوقات\s*شرعی|اذان|وقت\s*نماز|سحر|افطار|طلوع\s*آفتاب|غروب\s*آفتاب|جستجو|سرچ|اینترنت|گوگل|آنلاین|اخبار|خبر|بازی|مسابقه|فوتبال|لیگ|چمپیونز|لالیگا|دربی|بارسلونا|بارسا|رئال|پرسپولیس|استقلال|تراکتور|سپاهان|منچستر|آرسنال|ارسنال|لیورپول|چلسی|تاتنهام|بایرن|دورتموند|پاری|میلان|اینتر|یوونتوس|ناپولی|النصر|الهلال|تیم\s*ملی|والیبال|بسکتبال|کشتی|نتیجه\s*بازی|بورس|شاخص\s*کل|جدیدترین|آخرین|کنکور|آزمون|سنجش|استخدامی|ارشد|دکتری|آیلتس|تافل|ثبت\s*نام|ثبت‌نام|نتایج|نمایشگاه|جشنواره|قرعه\s*کشی|قرعه‌کشی|کی\s*برگزار|چه\s*تاریخی|چه\s*ساعتی|تاریخ\s+.+کی|زمان\s+برگزاری|رویداد/u';
+        $needsWebSearch = $allowToolsRequested && $lastUserMsg !== '' && (bool)preg_match($webSearchPattern, $lastUserMsg);
+
+        // Online search is exclusive to Pro plan users — inform non-Pro users immediately
+        if ($needsWebSearch && !$isProUser) {
+            $proMsg = "🔍 ابزار جستجوی زنده در اینترنت (تاریخ مسابقات ورزشی، کنکور و آزمون‌ها، قیمت لحظه‌ای، آب‌وهوا و رویدادها) ویژه کاربران **طرح حرفه‌ای** است.\n\nبرای دسترسی به جستجوی آنلاین و ثبت مستقیم تاریخ رویدادها در تقویم، لطفاً طرح خود را به **حرفه‌ای** ارتقا دهید.";
+            $replyJson = json_encode([
+                'reply' => $proMsg,
+                'intent' => null,
+                'needsConfirmation' => false,
+                'clarify' => null,
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            json_out([
+                'choices' => [[
+                    'message' => ['role' => 'assistant', 'content' => $replyJson],
+                    'finish_reason' => 'stop',
+                ]],
+                '_web_search_used' => false,
+                '_web_search_pro_required' => true,
+            ]);
+        }
 
         // Tool loop: the model may request a web_search tool call (up to N rounds).
         // This lets the assistant answer real-world questions ("بازی بعدی پرسپولیس")
@@ -658,13 +1190,27 @@ try {
                 'type' => 'function',
                 'function' => [
                     'name' => 'web_search',
-                    'description' => 'جستجو در وب برای اطلاعات به‌روز (نتایج مسابقات، مناسبت‌ها، قیمت‌ها و...). پارامتر query را به فارسی یا انگلیسی بفرست.',
+                    'description' => 'جستجوی زنده در اینترنت برای دریافت اطلاعات به‌روز (اخبار، آب‌وهوا، قیمت ارز/طلا، زمان و نتیجه مسابقات، اوقات شرعی، اطلاعات مکان‌ها و پاسخ سؤالات عمومی). پارامتر query را کوتاه و دقیق به فارسی یا انگلیسی بفرست.',
                     'parameters' => [
                         'type' => 'object',
                         'properties' => [
-                            'query' => ['type' => 'string', 'description' => 'عبارت جستجو'],
+                            'query' => ['type' => 'string', 'description' => 'عبارت جستجو در اینترنت'],
                         ],
                         'required' => ['query'],
+                    ],
+                ],
+            ],
+            [
+                'type' => 'function',
+                'function' => [
+                    'name' => 'fetch_url',
+                    'description' => 'دریافت و خواندن متن یک صفحه وب از طریق آدرس URL برای استخراج جزئیات بیشتر.',
+                    'parameters' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'url' => ['type' => 'string', 'description' => 'آدرس کامل صفحه (https://...)'],
+                        ],
+                        'required' => ['url'],
                     ],
                 ],
             ],
@@ -673,6 +1219,45 @@ try {
         $endpoint = $aiUrl . '/chat/completions';
         $rounds = 0;
         $MAX_TOOL_ROUNDS = 3;
+        $usedWebSearch = false;
+
+        // Helper to inject live web context into the leading system message (compatible with all OpenAI gateways)
+        $injectSystemContext = function (string $extra) use (&$messages): void {
+            if (!empty($messages) && ($messages[0]['role'] ?? '') === 'system') {
+                $messages[0]['content'] = rtrim((string)$messages[0]['content']) . "\n\n" . $extra;
+            } else {
+                array_unshift($messages, ['role' => 'system', 'content' => $extra]);
+            }
+        };
+
+        // Server-side automatic pre-search: guarantees live internet answers even when
+        // the LLM gateway/model ignores OpenAI `tools` or skips tool_calls in JSON mode.
+        if ($allowTools) {
+            $lastUserMsg = '';
+            for ($mi = count($messages) - 1; $mi >= 0; $mi--) {
+                if (($messages[$mi]['role'] ?? '') === 'user') {
+                    $lastUserMsg = trim((string)($messages[$mi]['content'] ?? ''));
+                    break;
+                }
+            }
+            if ($lastUserMsg !== '') {
+                $preData = collect_live_context_for_query($lastUserMsg);
+                $wantsGeneralWeb = preg_match('/جستجو|سرچ|اینترنت|گوگل|آنلاین|اخبار|خبر|بازی|مسابقه|فوتبال|لیگ|پرسپولیس|استقلال|تراکتور|سپاهان|والیبال|بسکتبال|کشتی|نتیجه\s*بازی|بورس|شاخص\s*کل|جدیدترین|آخرین|کنکور|آزمون|سنجش|استخدامی|ارشد|دکتری|آیلتس|تافل|ثبت\s*نام|ثبت‌نام|نتایج|نمایشگاه|جشنواره|قرعه\s*کشی|قرعه‌کشی|کی\s*برگزار|چه\s*تاریخی|چه\s*ساعتی|تاریخ\s+.+کی|زمان\s+برگزاری|رویداد/u', $lastUserMsg);
+                if ($preData === '' && $wantsGeneralWeb) {
+                    $preData = web_search($lastUserMsg, true);
+                }
+                if ($preData !== '') {
+                    $usedWebSearch = true;
+                    $injectSystemContext(
+                        "اطلاعات زنده و واقعی که همین الان از اینترنت دریافت شد (قانون الزامی:\n"
+                        . "۱) حتماً در پاسخ به کاربر بگو «طبق جستجو در اینترنت» و نام منبع دقیق را هم ذکر کن (مثلاً ESPN، ورزش سه، طرفداری، TGJU، wttr.in، Aladhan یا خبرگزاری مربوطه).\n"
+                        . "۲) هدف اصلی دستیار یادتو تبدیل این اطلاعات به ثبت کار، رویداد یا یادداشت است: اگر کاربر صریحاً خواسته ثبت شود، مستقیم intent مربوطه (create_event / create_task / create_note) را با تاریخ و ساعت واقعی و needsConfirmation:false برگردان. اگر فقط سؤال پرسیده، پس از اعلام دقیق تاریخ/ساعت و منبع، حتماً پیشنهاد بده آن را به عنوان «رویداد در تقویم»، «کار» یا «یادداشت» ثبت کنی و در clarify گزینه‌های سریع quickReplies مثل [\"ثبت در تقویم (رویداد)\", \"ثبت به عنوان کار\", \"ذخیره در یادداشت‌ها\"] و partialIntent آماده قرار بده):\n"
+                        . $preData
+                    );
+                }
+            }
+        }
+
         while (true) {
             $payload = [
                 'model' => $model,
@@ -691,10 +1276,27 @@ try {
                 json_error('خطا در ارتباط با سرور هوش مصنوعی: ' . $result['error'], 502);
             }
             if ($result['code'] >= 400) {
-                // Some providers reject the tools field — retry once without it.
+                // Some providers reject the tools field — retry once without it,
+                // and if the user asked a live web question, inject search results directly.
                 if ($tools !== null && $result['code'] === 400) {
                     $tools = null;
                     $allowTools = false;
+                    if (!$usedWebSearch) {
+                        $lastUser = '';
+                        for ($mi = count($messages) - 1; $mi >= 0; $mi--) {
+                            if (($messages[$mi]['role'] ?? '') === 'user') {
+                                $lastUser = (string)($messages[$mi]['content'] ?? '');
+                                break;
+                            }
+                        }
+                        if ($lastUser !== '' && preg_match('/جستجو|سرچ|اینترنت|گوگل|قیمت|دلار|طلا|سکه|هوا|آب\s*و\s*هوا|بازی|مسابقه|اخبار|خبر|نتیجه|ساعت\s*شرعی|اذان|کی\s*هست/u', $lastUser)) {
+                            $fallbackSearch = web_search($lastUser);
+                            $usedWebSearch = true;
+                            $injectSystemContext(
+                                "نتایج جستجوی اینترنت برای سؤال کاربر (از این اطلاعات به‌روز برای پاسخ استفاده کن):\n" . $fallbackSearch
+                            );
+                        }
+                    }
                     continue;
                 }
                 $detail = substr($result['raw'] ?? '', 0, 500);
@@ -725,10 +1327,20 @@ try {
                     if ($fnName === 'web_search') {
                         $query = trim((string)($fnArgs['query'] ?? ''));
                         $searchResult = web_search($query);
+                        $usedWebSearch = true;
                         $messages[] = [
                             'role' => 'tool',
                             'tool_call_id' => $tc['id'] ?? ('call_' . $rounds),
                             'content' => $searchResult,
+                        ];
+                    } elseif ($fnName === 'fetch_url') {
+                        $targetUrl = trim((string)($fnArgs['url'] ?? ''));
+                        $pageText = fetch_webpage($targetUrl);
+                        $usedWebSearch = true;
+                        $messages[] = [
+                            'role' => 'tool',
+                            'tool_call_id' => $tc['id'] ?? ('call_' . $rounds),
+                            'content' => $pageText,
                         ];
                     } else {
                         $messages[] = [
@@ -741,6 +1353,7 @@ try {
                 continue; // feed results back to the model for the next round
             }
 
+            $body['_web_search_used'] = $usedWebSearch;
             json_out($body);
         }
     }
@@ -1136,7 +1749,8 @@ try {
 
     // ─── Proactive AI Agent Nudge (online motivational / follow-up) ──
     if ($act === 'ai_agent_nudge') {
-        // Respect Iran daytime quiet hours (08:00 - 22:00 Asia/Tehran)
+        $includeLatest = !empty($b['include_latest']);
+        // Respect Iran daytime quiet hours (08:00 - 22:00 Asia/Tehran) for push nudges
         try {
             $tehranNow = new DateTime('now', new DateTimeZone('Asia/Tehran'));
         } catch (Exception $e) {
@@ -1144,7 +1758,26 @@ try {
         }
         $hour = (int)$tehranNow->format('G');
         $todayDate = $tehranNow->format('Y-m-d');
-        if ($hour < 8 || $hour >= 22) {
+
+        $fetchTodayLatest = function () use ($uid) {
+            $st = db()->prepare("SELECT id, title, body, target_page, created_at FROM YADETO_ai_nudges WHERE user_id = ? AND DATE(created_at) = ? ORDER BY created_at DESC LIMIT 1");
+            $st->execute([$uid, date('Y-m-d')]);
+            $row = $st->fetch();
+            if (!$row) return null;
+            return [
+                'id' => $row['id'],
+                'title' => $row['title'],
+                'body' => $row['body'],
+                'target_page' => $row['target_page'] ?: 'home',
+                'action_label' => 'مشاهده در یادتو',
+                'action_url' => null,
+                'target_user_id' => $uid,
+                'expires_at' => null,
+                'created_at' => $row['created_at'],
+            ];
+        };
+
+        if (!$includeLatest && ($hour < 8 || $hour >= 22)) {
             json_out(['nudge' => null, 'reason' => 'quiet_hours']);
         }
 
@@ -1153,12 +1786,12 @@ try {
         $lastStmt->execute([$uid]);
         $lastRow = $lastStmt->fetch();
         if ($lastRow && !empty($lastRow['created_at']) && (time() - strtotime($lastRow['created_at'])) < 4 * 3600) {
-            json_out(['nudge' => null, 'reason' => 'cooldown']);
+            json_out(['nudge' => $includeLatest ? $fetchTodayLatest() : null, 'reason' => 'cooldown']);
         }
         $cntStmt = db()->prepare("SELECT COUNT(*) FROM YADETO_ai_nudges WHERE user_id = ? AND DATE(created_at) = ?");
         $cntStmt->execute([$uid, date('Y-m-d')]);
         if ((int)$cntStmt->fetchColumn() >= 3) {
-            json_out(['nudge' => null, 'reason' => 'daily_cap']);
+            json_out(['nudge' => $includeLatest ? $fetchTodayLatest() : null, 'reason' => 'daily_cap']);
         }
 
         // Gather user's real pending tasks & today events for personalized follow-up
@@ -1329,16 +1962,17 @@ try {
         $id = (string)($e['id'] ?? '');
         if (!$id) json_error('شناسه نامعتبر', 400);
         $recurrence = $e['recurrence'] ?? 'none';
-        if (!in_array($recurrence, ['none','daily','weekly','monthly','yearly'], true)) $recurrence = 'none';
+        if (!in_array($recurrence, ['none','daily','weekly','monthly','yearly','even_days','odd_days'], true)) $recurrence = 'none';
+        $recurrenceEndDate = !empty($e['recurrence_end_date']) ? substr((string)$e['recurrence_end_date'], 0, 10) : null;
         $category = $e['category'] ?? 'work';
         $color = (string)($e['color'] ?? '#4f46e5');
         if (!preg_match('/^#[0-9a-fA-F]{6}$/', $color)) $color = '#4f46e5';
-        $stmt = db()->prepare("INSERT INTO calendar_events (id, user_id, title, description, event_date, start_time, end_time, location, category, color, reminder, recurrence, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, NOW()), NOW())
+        $stmt = db()->prepare("INSERT INTO calendar_events (id, user_id, title, description, event_date, start_time, end_time, location, category, color, reminder, recurrence, recurrence_end_date, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, NOW()), NOW())
             ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), event_date = VALUES(event_date),
               start_time = VALUES(start_time), end_time = VALUES(end_time), location = VALUES(location),
               category = VALUES(category), color = VALUES(color), reminder = VALUES(reminder),
-              recurrence = VALUES(recurrence), updated_at = NOW()");
+              recurrence = VALUES(recurrence), recurrence_end_date = VALUES(recurrence_end_date), updated_at = NOW()");
         $stmt->execute([
             $id, $uid,
             mb_substr((string)($e['title'] ?? ''), 0, 255),
@@ -1350,6 +1984,7 @@ try {
             $category, $color,
             $e['reminder'] ?? null,
             $recurrence,
+            $recurrenceEndDate,
             $e['created_at'] ?? null,
         ]);
         json_out(['success' => true]);
@@ -1529,17 +2164,18 @@ try {
         $purchaseToken = (string)($b['purchase_token'] ?? '');
         if ($productId === '' || $purchaseToken === '') json_error('اطلاعات خرید ناقص است', 400);
 
-        // Server-side product ID validation
+        // Server-side product ID validation (case-insensitive to prevent SKU casing mismatch)
         $bazaarProducts = [
-            'YADETO_basic_1m' => ['plan' => 'basic', 'months' => 1],
-            'YADETO_basic_3m' => ['plan' => 'basic', 'months' => 3],
-            'YADETO_basic_6m' => ['plan' => 'basic', 'months' => 6],
-            'YADETO_pro_1m'   => ['plan' => 'pro', 'months' => 1],
-            'YADETO_pro_3m'   => ['plan' => 'pro', 'months' => 3],
-            'YADETO_pro_6m'   => ['plan' => 'pro', 'months' => 6],
+            'yadeto_basic_1m' => ['plan' => 'basic', 'months' => 1],
+            'yadeto_basic_3m' => ['plan' => 'basic', 'months' => 3],
+            'yadeto_basic_6m' => ['plan' => 'basic', 'months' => 6],
+            'yadeto_pro_1m'   => ['plan' => 'pro', 'months' => 1],
+            'yadeto_pro_3m'   => ['plan' => 'pro', 'months' => 3],
+            'yadeto_pro_6m'   => ['plan' => 'pro', 'months' => 6],
         ];
-        if (!isset($bazaarProducts[$productId])) json_error('محصول نامعتبر است', 400);
-        $planInfo = $bazaarProducts[$productId];
+        $productKey = strtolower($productId);
+        if (!isset($bazaarProducts[$productKey])) json_error('محصول نامعتبر است', 400);
+        $planInfo = $bazaarProducts[$productKey];
         $planId = $planInfo['plan'];
         $durationMonths = $planInfo['months'];
 
@@ -1614,8 +2250,8 @@ try {
             $accessToken = $newToken;
         }
 
-        // Verify purchase with Bazaar Developer API
-        $packageName = 'com.YADETO.app';
+        // Verify purchase with Bazaar Developer API — MUST match Android applicationId (lowercase)
+        $packageName = 'com.yadeto.app';
 
         // Both reference clients pass the access token as an `access_token` QUERY
         // PARAMETER, not an Authorization header. The previous revision used a Bearer
@@ -1811,7 +2447,7 @@ try {
     }
     if ($act === 'admin_settings_update') {
         $fields = []; $vals = [];
-        foreach (['sms_api_key', 'sms_pattern_code', 'sms_line_number', 'ai_api_url', 'ai_api_key', 'ai_models', 'zarinpal_merchant_id', 'bazaar_client_id', 'bazaar_client_secret', 'bazaar_refresh_token'] as $f) {
+        foreach (['sms_api_key', 'sms_pattern_code', 'sms_line_number', 'ai_api_url', 'ai_api_key', 'ai_models', 'web_search_api_key', 'zarinpal_merchant_id', 'bazaar_client_id', 'bazaar_client_secret', 'bazaar_refresh_token'] as $f) {
             if (array_key_exists($f, $b)) { $fields[] = "$f = ?"; $vals[] = $b[$f]; }
         }
         if (array_key_exists('zarinpal_sandbox', $b)) { $fields[] = 'zarinpal_sandbox = ?'; $vals[] = $b['zarinpal_sandbox'] ? 1 : 0; }

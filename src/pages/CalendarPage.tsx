@@ -13,7 +13,7 @@ import {
 import { useCalendarStore } from '@/store/calendarStore';
 import { useAppStore } from '@/store/appStore';
 import { MiniCalendar, toISO } from '@/components/calendar/MiniCalendar';
-import { getVisibleTasksForDate, getTodaySchedule } from '@/services/calendar/schedulingEngine';
+import { getVisibleEventsForDate, getVisibleTasksForDate, getTodaySchedule } from '@/services/calendar/schedulingEngine';
 import { TaskCard } from '@/components/calendar/TaskCard';
 import { EventCard } from '@/components/calendar/EventCard';
 import { TaskModal } from '@/components/calendar/TaskModal';
@@ -67,18 +67,20 @@ export function CalendarPage() {
     [holidays],
   );
 
-  const hasItems = useCallback(
-    (iso: string) =>
-      events.some((e) => e.date === iso) || getVisibleTasksForDate(tasks, iso).length > 0,
+  const getDayCounts = useCallback(
+    (iso: string) => ({
+      tasks: getVisibleTasksForDate(tasks, iso).length,
+      events: getVisibleEventsForDate(events, iso).length,
+    }),
     [events, tasks],
   );
 
   const selectedHoliday = useMemo(() => getHolidayForDate(selected), [selected, getHolidayForDate]);
   const dayEvents = useMemo(
     () =>
-      events
-        .filter((e) => e.date === selectedISO)
-        .sort((a, b) => a.startTime.localeCompare(b.startTime)),
+      getVisibleEventsForDate(events, selectedISO).sort((a, b) =>
+        a.startTime.localeCompare(b.startTime),
+      ),
     [events, selectedISO],
   );
   const dayTasks = useMemo(() => getVisibleTasksForDate(tasks, selectedISO), [tasks, selectedISO]);
@@ -90,8 +92,9 @@ export function CalendarPage() {
         dayTasks,
         preferences?.workStart ?? '08:00',
         preferences?.workEnd ?? '20:00',
+        selectedISO,
       ),
-    [dayEvents, dayTasks, preferences],
+    [dayEvents, dayTasks, preferences, selectedISO],
   );
 
   const unscheduledTasks = useMemo(
@@ -166,23 +169,29 @@ export function CalendarPage() {
                 return { year, month, day: 1 };
               });
             }}
-            hasItems={hasItems}
+            onJumpToView={(v) => setView(v)}
+            getDayCounts={getDayCounts}
+            showSubDates
             isHoliday={(iso) => holidays.some((h) => h.gregorianDate === iso && h.isOfficialHoliday)}
           />
 
           {/* Legend & Quick Stats */}
-          <div className="card-base rounded-2xl p-4 flex items-center justify-between text-xs text-slate-500">
-            <div className="flex items-center gap-4">
+          <div className="card-base rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-3.5">
               <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-accent-500" />
-                دارای برنامه
+                <span className="h-2 w-2 rounded-full bg-primary-500" />
+                کار
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-red-500" />
+                <span className="h-2 w-2 rounded-full bg-accent-500" />
+                رویداد
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-rose-500" />
                 تعطیل رسمی
               </span>
             </div>
-            <span className="font-semibold text-slate-700">
+            <span className="rounded-lg bg-primary-50 px-2.5 py-1 text-[11px] font-bold text-primary-700">
               {toFaDigits(String(dayEvents.length + dayTasks.length))} مورد در این روز
             </span>
           </div>
@@ -209,8 +218,10 @@ export function CalendarPage() {
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-400" dir="ltr" style={{ textAlign: 'right' }}>
-                    {selectedGregorian} • {selectedHijri}
+                  <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400" dir="rtl">
+                    <span dir="rtl">{selectedHijri}</span>
+                    <span>•</span>
+                    <span dir="ltr">{selectedGregorian}</span>
                   </p>
                 </div>
               </div>

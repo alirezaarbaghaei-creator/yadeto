@@ -93,6 +93,7 @@ public class CafeBazaarBillingPlugin extends Plugin {
 
     private static final int API_VERSION = 3;
     private static final String ITEM_TYPE_SUBS = "subs";
+    private static final String ITEM_TYPE_INAPP = "inapp";
     private static final int REQUEST_CODE_PURCHASE = 10001;
 
     private static final String RESPONSE_CODE = "RESPONSE_CODE";
@@ -107,6 +108,7 @@ public class CafeBazaarBillingPlugin extends Plugin {
     private static final int BILLING_RESPONSE_RESULT_USER_CANCELED = 1;
     private static final int BILLING_RESPONSE_RESULT_BILLING_UNAVAILABLE = 3;
     private static final int BILLING_RESPONSE_RESULT_ITEM_UNAVAILABLE = 4;
+    private static final int BILLING_RESPONSE_RESULT_DEVELOPER_ERROR = 5;
     private static final int BILLING_RESPONSE_RESULT_ITEM_ALREADY_OWNED = 7;
 
     private static final long SERVICE_TIMEOUT_MS = 10_000L;
@@ -115,6 +117,7 @@ public class CafeBazaarBillingPlugin extends Plugin {
     private boolean isBound = false;
     private boolean isConnecting = false;
     private boolean subscriptionsSupported = false;
+    private boolean inappSupported = false;
 
     private PluginCall pendingPurchaseCall;
     private String pendingProductId;
@@ -134,14 +137,17 @@ public class CafeBazaarBillingPlugin extends Plugin {
             isBound = true;
             isConnecting = false;
 
-            // Check subscription support
+            // Check subscription & inapp support
             try {
-                int response = billingService.isBillingSupported(API_VERSION, getContext().getPackageName(), ITEM_TYPE_SUBS);
-                subscriptionsSupported = (response == BILLING_RESPONSE_RESULT_OK);
-                log("subscriptions supported = " + subscriptionsSupported + " (response=" + response + ")");
+                int subsResp = billingService.isBillingSupported(API_VERSION, getContext().getPackageName(), ITEM_TYPE_SUBS);
+                subscriptionsSupported = (subsResp == BILLING_RESPONSE_RESULT_OK);
+                int inappResp = billingService.isBillingSupported(API_VERSION, getContext().getPackageName(), ITEM_TYPE_INAPP);
+                inappSupported = (inappResp == BILLING_RESPONSE_RESULT_OK);
+                log("subscriptions=" + subscriptionsSupported + " (" + subsResp + "), inapp=" + inappSupported + " (" + inappResp + ")");
             } catch (RemoteException e) {
                 logE("Failed to check billing support", e);
                 subscriptionsSupported = false;
+                inappSupported = false;
             }
 
             cancelPurchaseTimeout();
@@ -374,15 +380,45 @@ public class CafeBazaarBillingPlugin extends Plugin {
         }
     }
 
+    private Bundle requestBuyIntentBundle(boolean useV2, String productId, String itemType, String payload) throws RemoteException {
+        Bundle buyIntentBundle = null;
+        if (useV2) {
+            log("requesting buy intent V2 for productId=" + productId + " type=" + itemType);
+            try {
+                buyIntentBundle = billingService.getBuyIntentV2(
+                    API_VERSION,
+                    getContext().getPackageName(),
+                    productId,
+                    itemType,
+                    payload
+                );
+            } catch (Throwable t) {
+                logW("getBuyIntentV2 unavailable, falling back to getBuyIntent", t);
+                buyIntentBundle = null;
+            }
+        }
+        if (buyIntentBundle == null) {
+            log("requesting buy intent V1 for productId=" + productId + " type=" + itemType);
+            buyIntentBundle = billingService.getBuyIntent(
+                API_VERSION,
+                getContext().getPackageName(),
+                productId,
+                itemType,
+                payload
+            );
+        }
+        return buyIntentBundle;
+    }
+
     private void executePurchase(PluginCall call, String productId, String payload) {
         if (billingService == null) {
             call.reject("سرویس کافه‌بازار آماده نیست");
             return;
         }
 
-        if (!subscriptionsSupported) {
-            logE("subscriptions not supported on this device/bazaar version");
-            call.reject("اشتراک‌ها در این نسخه کافه‌بازار پشتیبانی نمی‌شوند");
+        if (!subscriptionsSupported && !inappSupported) {
+            logE("neither subscriptions nor inapp billing supported on this device/bazaar version");
+            call.reject("پرداخت درون‌برنامه‌ای در این نسخه کافه‌بازار پشتیبانی نمی‌شود");
             return;
         }
 
@@ -399,36 +435,28 @@ public class CafeBazaarBillingPlugin extends Plugin {
                 logW("getPurchaseConfig failed, falling back to getBuyIntent", e);
             }
 
-            Bundle buyIntentBundle = null;
-            if (useV2) {
-                log("requesting buy intent V2 for productId=" + productId);
-                try {
-                    buyIntentBundle = billingService.getBuyIntentV2(
-                        API_VERSION,
-                        getContext().getPackageName(),
-                        productId,
-                        ITEM_TYPE_SUBS,
-                        payload
-                    );
-                } catch (Throwable t) {
-                    // FIX (pay): getBuyIntentV2 is missing on some Bazaar builds that
-                    // still report INTENT_V2_SUPPORT. The AIDL stub then throws
-                    // NoSuchMethodError, which is an Error (not an Exception) and would
-                    // escape the outer catch and crash the app. Fall back to V1.
-                    logW("getBuyIntentV2 unavailable, falling back to getBuyIntent", t);
-                    useV2 = false;
-                    buyIntentBundle = null;
+            // Try subs first (if supported), then automatically fall back to inapp
+            // in case the product was registered as an in-app item in CafeBazaar Panel.
+            String primaryType = subscriptionsSupported ? ITEM_TYPE_SUBS : ITEM_TYPE_INAPP;
+            Bundle buyIntentBundle = requestBuyIntentBundle(useV2, productId, primaryType, payload);
+            int responseCode = buyIntentBundle != null ? getResponseCodeFromBundle(buyIntentBundle) : -1;
+            log("getBuyIntent (" + primaryType + ") response code = " + responseCode);
+
+            if (primaryType.equals(ITEM_TYPE_SUBS) && inappSupported
+                && (responseCode == BILLING_RESPONSE_RESULT_ITEM_UNAVAILABLE
+                    || responseCode == BILLING_RESPONSE_RESULT_DEVELOPER_ERROR
+                    || buyIntentBundle == null)) {
+                logW("subs purchase returned code " + responseCode + ", retrying as inapp");
+                Bundle fallbackBundle = requestBuyIntentBundle(useV2, productId, ITEM_TYPE_INAPP, payload);
+                if (fallbackBundle != null) {
+                    int fallbackCode = getResponseCodeFromBundle(fallbackBundle);
+                    log("getBuyIntent (inapp fallback) response code = " + fallbackCode);
+                    if (fallbackCode == BILLING_RESPONSE_RESULT_OK
+                        || fallbackCode == BILLING_RESPONSE_RESULT_ITEM_ALREADY_OWNED) {
+                        buyIntentBundle = fallbackBundle;
+                        responseCode = fallbackCode;
+                    }
                 }
-            }
-            if (buyIntentBundle == null) {
-                log("requesting buy intent for productId=" + productId);
-                buyIntentBundle = billingService.getBuyIntent(
-                    API_VERSION,
-                    getContext().getPackageName(),
-                    productId,
-                    ITEM_TYPE_SUBS,
-                    payload
-                );
             }
 
             if (buyIntentBundle == null) {
@@ -437,8 +465,6 @@ public class CafeBazaarBillingPlugin extends Plugin {
                 return;
             }
 
-            int responseCode = getResponseCodeFromBundle(buyIntentBundle);
-            log("getBuyIntent response code = " + responseCode);
             if (responseCode != BILLING_RESPONSE_RESULT_OK) {
                 logE("getBuyIntent failed with code " + responseCode);
                 if (responseCode == BILLING_RESPONSE_RESULT_USER_CANCELED) {
@@ -451,65 +477,47 @@ public class CafeBazaarBillingPlugin extends Plugin {
                 return;
             }
 
-            // For V2, the BUY_INTENT is an Intent (startActivityForResult)
-            // For V1, the BUY_INTENT is a PendingIntent (startIntentSenderForResult)
-            if (useV2) {
-                Object buyIntentObj = buyIntentBundle.get(BUY_INTENT);
-                if (buyIntentObj == null || !(buyIntentObj instanceof Intent)) {
-                    logE("BUY_INTENT (V2) missing or wrong type: " + (buyIntentObj != null ? buyIntentObj.getClass().getName() : "null"));
-                    call.reject("خطا در دریافت intent خرید از کافه‌بازار");
-                    return;
-                }
+            Object buyIntentObj = buyIntentBundle.get(BUY_INTENT);
+            if (buyIntentObj == null) {
+                logE("BUY_INTENT is null");
+                call.reject("خطا در دریافت intent خرید از کافه‌بازار");
+                return;
+            }
 
-                pendingPurchaseCall = call;
-                pendingProductId = productId;
+            Activity activity = getActivity();
+            if (activity == null) {
+                call.reject("Activity در دسترس نیست");
+                return;
+            }
 
-                Intent buyIntent = (Intent) buyIntentObj;
-                log("launching buy intent V2");
+            pendingPurchaseCall = call;
+            pendingProductId = productId;
+
+            if (buyIntentObj instanceof Intent) {
+                log("launching buy intent (Intent via startActivityForResult)");
                 try {
-                    Activity activity = getActivity();
-                    if (activity == null) {
-                        call.reject("Activity در دسترس نیست");
-                        pendingPurchaseCall = null;
-                        pendingProductId = null;
-                        return;
-                    }
-                    activity.startActivityForResult(buyIntent, REQUEST_CODE_PURCHASE);
+                    activity.startActivityForResult((Intent) buyIntentObj, REQUEST_CODE_PURCHASE);
                 } catch (Exception e) {
                     logE("startActivityForResult exception", e);
                     call.reject("خطا در شروع فرآیند خرید");
                     pendingPurchaseCall = null;
                     pendingProductId = null;
                 }
-            } else {
-                // V1: BUY_INTENT is a PendingIntent — use untyped getParcelable for API compatibility
-                @SuppressLint("DeprecatedCall")
-                PendingIntent pendingIntent = buyIntentBundle.getParcelable(BUY_INTENT);
-                if (pendingIntent == null) {
-                    logE("BUY_INTENT (V1) is null");
-                    call.reject("خطا در دریافت intent خرید از کافه‌بازار");
-                    return;
-                }
-
-                pendingPurchaseCall = call;
-                pendingProductId = productId;
-
-                log("launching buy intent V1");
+            } else if (buyIntentObj instanceof PendingIntent) {
+                log("launching buy intent (PendingIntent via startIntentSenderForResult)");
                 try {
-                    Activity activity = getActivity();
-                    if (activity == null) {
-                        call.reject("Activity در دسترس نیست");
-                        pendingPurchaseCall = null;
-                        pendingProductId = null;
-                        return;
-                    }
-                    activity.startIntentSenderForResult(pendingIntent.getIntentSender(), REQUEST_CODE_PURCHASE, new Intent(), 0, 0, 0);
+                    activity.startIntentSenderForResult(((PendingIntent) buyIntentObj).getIntentSender(), REQUEST_CODE_PURCHASE, new Intent(), 0, 0, 0);
                 } catch (IntentSender.SendIntentException e) {
                     logE("SendIntentException during purchase", e);
                     call.reject("خطا در شروع فرآیند خرید");
                     pendingPurchaseCall = null;
                     pendingProductId = null;
                 }
+            } else {
+                logE("BUY_INTENT unexpected type: " + buyIntentObj.getClass().getName());
+                call.reject("خطا در دریافت intent خرید از کافه‌بازار");
+                pendingPurchaseCall = null;
+                pendingProductId = null;
             }
         } catch (RemoteException e) {
             logE("Purchase RemoteException", e);
@@ -671,55 +679,49 @@ public class CafeBazaarBillingPlugin extends Plugin {
         }
 
         try {
-            Bundle purchasesBundle = billingService.getPurchases(
-                API_VERSION,
-                getContext().getPackageName(),
-                ITEM_TYPE_SUBS,
-                null
-            );
-
-            if (purchasesBundle == null) {
-                call.reject("خطا در دریافت خریدها از کافه‌بازار");
-                return;
-            }
-
-            int responseCode = getResponseCodeFromBundle(purchasesBundle);
-            if (responseCode != BILLING_RESPONSE_RESULT_OK) {
-                logE("getPurchases response code: " + responseCode);
-                call.reject("خطا در دریافت خریدها: کد " + responseCode);
-                return;
-            }
-
-            ArrayList<String> purchaseDataList = purchasesBundle.getStringArrayList(INAPP_PURCHASE_DATA_LIST);
-            ArrayList<String> signatureList = purchasesBundle.getStringArrayList(INAPP_DATA_SIGNATURE_LIST);
-
             JSObject ret = new JSObject();
             JSONArray purchases = new JSONArray();
+            String[] itemTypes = new String[] { ITEM_TYPE_SUBS, ITEM_TYPE_INAPP };
 
-            if (purchaseDataList != null) {
-                for (int i = 0; i < purchaseDataList.size(); i++) {
-                    try {
-                        JSONObject p = new JSONObject(purchaseDataList.get(i));
-                        JSObject item = new JSObject();
-                        item.put("productId", p.optString("productId", ""));
-                        item.put("purchaseToken", p.optString("purchaseToken", ""));
-                        item.put("orderId", p.optString("orderId", ""));
-                        item.put("purchaseTime", p.optLong("purchaseTime", 0));
-                        item.put("purchaseState", p.optInt("purchaseState", 0));
-                        String itemSignature = (signatureList != null && i < signatureList.size())
-                            ? signatureList.get(i) : null;
-                        item.put("dataSignature", itemSignature != null ? itemSignature : "");
+            for (String itemType : itemTypes) {
+                Bundle purchasesBundle = billingService.getPurchases(
+                    API_VERSION,
+                    getContext().getPackageName(),
+                    itemType,
+                    null
+                );
+                if (purchasesBundle == null) continue;
+                int responseCode = getResponseCodeFromBundle(purchasesBundle);
+                if (responseCode != BILLING_RESPONSE_RESULT_OK) {
+                    logW("getPurchases (" + itemType + ") response code: " + responseCode);
+                    continue;
+                }
 
-                        // FIX (pay): never hand an unsigned/unverified purchase to the
-                        // restore flow - skip it and keep going so one bad entry cannot
-                        // block the rest of the user's purchases.
-                        if (!verifyPurchaseSignature(purchaseDataList.get(i), itemSignature)) {
-                            logW("skipping purchase item " + i + ": invalid signature");
-                            continue;
+                ArrayList<String> purchaseDataList = purchasesBundle.getStringArrayList(INAPP_PURCHASE_DATA_LIST);
+                ArrayList<String> signatureList = purchasesBundle.getStringArrayList(INAPP_DATA_SIGNATURE_LIST);
+
+                if (purchaseDataList != null) {
+                    for (int i = 0; i < purchaseDataList.size(); i++) {
+                        try {
+                            JSONObject p = new JSONObject(purchaseDataList.get(i));
+                            JSObject item = new JSObject();
+                            item.put("productId", p.optString("productId", ""));
+                            item.put("purchaseToken", p.optString("purchaseToken", ""));
+                            item.put("orderId", p.optString("orderId", ""));
+                            item.put("purchaseTime", p.optLong("purchaseTime", 0));
+                            item.put("purchaseState", p.optInt("purchaseState", 0));
+                            String itemSignature = (signatureList != null && i < signatureList.size())
+                                ? signatureList.get(i) : null;
+                            item.put("dataSignature", itemSignature != null ? itemSignature : "");
+
+                            if (!verifyPurchaseSignature(purchaseDataList.get(i), itemSignature)) {
+                                logW("skipping purchase item " + i + " (" + itemType + "): invalid signature");
+                                continue;
+                            }
+                            purchases.put(item);
+                        } catch (Exception e) {
+                            logW("Error parsing purchase item " + i, e);
                         }
-                        purchases.put(item);
-                    } catch (Exception e) {
-                        logW("Error parsing purchase item " + i, e);
                     }
                 }
             }
